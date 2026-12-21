@@ -1,0 +1,17 @@
+/config/config.php
+/config/install.lock
+/config/.config-*.php
+/storage/*.sqlite
+/storage/*.sqlite-*
+/storage/.install-*
+/storage/.htaccess
+/storage/logs/*
+!/storage/logs/.gitkeep
+/storage/mirrors/*
+!/storage/mirrors/.gitkeep
+/storage/tmp/*
+!/storage/tmp/.gitkeep
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,427 @@
+<?php
+declare(strict_types=1);
+
+namespace Origir\CC\Controllers;
+
+use Origir\CC\Auth;
+use Origir\CC\Csrf;
+use Origir\CC\Database;
+use Origir\CC\RateLimiter;
+use Origir\CC\Settings;
+use Origir\CC\SyncService;
+use Throwable;
+
+final class AdminController
+{
+    public function dashboard(): void
+    {
+        $this->requireAdmin();
+        $projects = SyncService::projectsWithLatest(false);
+        $stats = SyncService::projectStats();
+        $logs = SyncService::recentLogs(10);
+        $diskFree = @disk_free_space(STORAGE_PATH);
+        render('admin/dashboard', [
+            'pageTitle' => '发布控制台 · ' . setting('site_name', CC_NAME),
+            'activeNav' => 'dashboard',
+            'admin' => Auth::admin(),
+            'projects' => $projects,
+            'stats' => $stats,
+            'logs' => $logs,
+            'diskFree' => $diskFree !== false ? (int) $diskFree : null,
+            'tokenConfigured' => SyncService::token() !== '',
+        ], 'layouts/admin');
+    }
+
+    public function project(int $id): void
+    {
+        $this->requireAdmin();
+        $project = Database::fetch('SELECT * FROM projects WHERE id = ?', [$id]);
+        if ($project === null) {
+            $this->notFound();
+            return;
+        }
+        $releases = SyncService::releasesFor($id, null, true);
+        foreach ($releases as &$release) {
+            $release['assets'] = SyncService::assetsForRelease((int) $release['id'], false);
+        }
+        unset($release);
+        $logs = SyncService::recentLogs(20, $id);
+        render('admin/project', [
+            'pageTitle' => $project['name'] . ' · 发布控制台',
+            'activeNav' => 'dashboard',
+            'admin' => Auth::admin(),
+            'project' => $project,
+            'releases' => $releases,
+            'logs' => $logs,
+            'publicUrl' => route_url('/p/' . rawurlencode((string) $project['slug'])),
+            'apiLatest' => api_url('/api/v1/projects/' . rawurlencode((string) $project['slug']) . '/latest'),
+        ], 'layouts/admin');
+    }
+
+    public function logs(): void
+    {
+        $this->requireAdmin();
+        $logs = SyncService::recentLogs(150);
+        render('admin/logs', [
+            'pageTitle' => '同步日志 · ' . setting('site_name', CC_NAME),
+            'activeNav' => 'logs',
+            'admin' => Auth::admin(),
+            'logs' => $logs,
+        ], 'layouts/admin');
+    }
+
+    public function settings(): void
+    {
+        $this->requireAdmin();
+        render('admin/settings', [
+            'pageTitle' => '系统设置 · ' . setting('site_name', CC_NAME),
+            'activeNav' => 'settings',
+            'admin' => Auth::admin(),
+            'values' => [
+                'site_name' => (string) setting('site_name', CC_NAME),
+                'site_url' => (string) setting('site_url', base_url()),
+                'site_description' => (string) setting('site_description', ''),
+                'sync_release_limit' => (int) setting('sync_release_limit', 10),
+                'max_asset_mb' => (int) setting('max_asset_mb', 256),
+            ],
+            'hasToken' => SyncService::token() !== '',
+            'syncLogs' => SyncService::recentLogs(5),
+        ], 'layouts/admin');
+    }
+
+    public function syncAll(): void
+    {
+        $this->requireAdmin();
+        $this->requireCsrf(route_url('/admin'));
+        @set_time_limit(0);
+        $results = SyncService::syncAll();
+        if ($results === []) {
+            flash('info', '还没有启用的项目，请先添加 GitHub 仓库。');
+            redirect(route_url('/admin'));
+        }
+        $ok = 0;
+        $partial = 0;
+        $errors = [];
+        foreach ($results as $result) {
+            if ($result['status'] === 'ok') {
+                $ok++;
+            } elseif ($result['status'] === 'partial') {
+                $partial++;
+                $errors[] = $result['name'] . '：' . $result['message'];
+            } else {
+                $errors[] = $result['name'] . '：' . $result['message'];
+            }
+        }
+        if ($errors === []) {
+            flash('success', '全部同步完成：' . $ok . ' 个项目均为最新。');
+        } else {
+            flash($partial > 0 || $ok > 0 ? 'info' : 'error', '同步完成：' . $ok . ' 个正常，' . $partial . ' 个部分异常。' . implode('；', array_slice($errors, 0, 3)));
+        }
+        redirect(route_url('/admin'));
+    }
+
+    public function verifyAll(): void
+    {
+        $this->requireAdmin();
+        $this->requireCsrf(route_url('/admin'));
+        @set_time_limit(0);
+        $results = SyncService::verifyAll();
+        $ok = 0;
+        $failed = 0;
+        $errors = [];
+        foreach ($results as $res) {
+            $ok += (int) $res['ok'];
+            $failed += (int) $res['failed'];
+            if ($res['failed'] > 0) {
+                $errors[] = $res['name'] . '：' . $res['message'];
+            }
+        }
+        if ($results === []) {
+            flash('info', '还没有项目可校验。');
+        } elseif ($failed === 0) {
+            flash('success', '全部校验通过：共 ' . $ok . ' 个镜像文件，SHA-256 与大小完全一致。');
+        } else {
+            flash('error', '校验发现 ' . $failed . ' 个异常文件：' . implode('；', array_slice($errors, 0, 3)));
+        }
+        redirect(route_url('/admin'));
+    }
+
+    public function createProject(): void
+    {
+        $this->requireAdmin();
+        $this->requireCsrf(route_url('/admin'));
+        $repoInput = trim((string) ($_POST['repo'] ?? ''));
+        $repoInput = preg_replace('~^https?://github\.com/~i', '', $repoInput) ?? $repoInput;
+        $repoInput = trim($repoInput, "/ \t\n\r\0\x0B");
+        if (str_ends_with(strtolower($repoInput), '.git')) {
+            $repoInput = substr($repoInput, 0, -4);
+        }
+        $back = route_url('/admin');
+        if (!preg_match('~^([A-Za-z0-9_.-]{1,64})/([A-Za-z0-9_.-]{1,100})$~', $repoInput, $m)) {
+            flash('error', '仓库格式应为 owner/repo。');
+            redirect($back);
+        }
+        $owner = $m[1];
+        $repo = $m[2];
+        $full = $owner . '/' . $repo;
+        if (Database::value('SELECT id FROM projects WHERE repo_full = ? COLLATE NOCASE', [$full]) !== null) {
+            flash('error', '该 GitHub 仓库已经添加过了。');
+            redirect($back);
+        }
+        $slugInput = trim((string) ($_POST['slug'] ?? ''));
+        $baseSlug = slugify($slugInput !== '' ? $slugInput : $repo, 'project');
+        $slug = $baseSlug;
+        for ($i = 2; $i < 100; $i++) {
+            if (Database::value('SELECT id FROM projects WHERE slug = ?', [$slug]) === null) {
+                break;
+            }
+            $slug = $baseSlug . '-' . $i;
+        }
+        $name = trim((string) ($_POST['name'] ?? ''));
+        if ($name === '') {
+            $name = $repo;
+        }
+        if (mb_strlen($name, 'UTF-8') > 60) {
+            flash('error', '项目名称不能超过 60 个字符。');
+            redirect($back);
+        }
+        $description = trim((string) ($_POST['description'] ?? ''));
+        if (mb_strlen($description, 'UTF-8') > 300) {
+            flash('error', '项目描述不能超过 300 个字符。');
+            redirect($back);
+        }
+        $homepage = trim((string) ($_POST['homepage'] ?? ''));
+        if ($homepage !== '' && (!filter_var($homepage, FILTER_VALIDATE_URL) || !preg_match('~^https?://~i', $homepage))) {
+            flash('error', '项目主页需以 http:// 或 https:// 开头。');
+            redirect($back);
+        }
+        $now = date('Y-m-d H:i:s');
+        $id = Database::insert('projects', [
+            'slug' => $slug,
+            'repo_owner' => $owner,
+            'repo_name' => $repo,
+            'repo_full' => $full,
+            'name' => $name,
+            'description' => $description,
+            'homepage' => $homepage,
+            'enabled' => 1,
+            'include_prerelease' => !empty($_POST['include_prerelease']) ? 1 : 0,
+            'mirror_source' => !empty($_POST['mirror_source']) ? 1 : 0,
+            'last_sync_status' => 'pending',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        app_log('project created', ['id' => $id, 'repo' => $full, 'slug' => $slug]);
+        flash('success', '项目已添加：' . $name . '。点击“立即同步”从 GitHub 拉取 Releases 与附件。');
+        redirect(route_url('/admin/projects/' . $id));
+    }
+
+    public function updateProject(int $id): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/projects/' . $id);
+        $this->requireCsrf($back);
+        $project = Database::fetch('SELECT * FROM projects WHERE id = ?', [$id]);
+        if ($project === null) {
+            $this->notFound();
+            return;
+        }
+        $name = trim((string) ($_POST['name'] ?? ''));
+        $description = trim((string) ($_POST['description'] ?? ''));
+        $homepage = trim((string) ($_POST['homepage'] ?? ''));
+        if ($name === '' || mb_strlen($name, 'UTF-8') > 60) {
+            flash('error', '项目名称需为 1–60 个字符。');
+            redirect($back);
+        }
+        if (mb_strlen($description, 'UTF-8') > 300) {
+            flash('error', '项目描述不能超过 300 个字符。');
+            redirect($back);
+        }
+        if ($homepage !== '' && (!filter_var($homepage, FILTER_VALIDATE_URL) || !preg_match('~^https?://~i', $homepage))) {
+            flash('error', '项目主页需以 http:// 或 https:// 开头。');
+            redirect($back);
+        }
+        Database::run(
+            'UPDATE projects SET name = ?, description = ?, homepage = ?, enabled = ?, include_prerelease = ?, mirror_source = ?, updated_at = ? WHERE id = ?',
+            [
+                $name,
+                $description,
+                $homepage,
+                !empty($_POST['enabled']) ? 1 : 0,
+                !empty($_POST['include_prerelease']) ? 1 : 0,
+                !empty($_POST['mirror_source']) ? 1 : 0,
+                date('Y-m-d H:i:s'),
+                $id,
+            ]
+        );
+        flash('success', '项目设置已保存。');
+        redirect($back);
+    }
+
+    public function syncProject(int $id): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/projects/' . $id);
+        $this->requireCsrf($back);
+        @set_time_limit(0);
+        $result = SyncService::syncProject($id);
+        $type = $result['status'] === 'ok' ? 'success' : ($result['status'] === 'partial' ? 'info' : 'error');
+        $detail = '';
+        if ($result['status'] !== 'error') {
+            $detail = '（' . $result['releases'] . ' 个版本，' . $result['assets'] . ' 个文件，下载 ' . format_bytes($result['bytes']) . '）';
+        }
+        flash($type, $result['name'] . '：' . $result['message'] . $detail);
+        redirect($back);
+    }
+
+    public function verifyProject(int $id): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/projects/' . $id);
+        $this->requireCsrf($back);
+        @set_time_limit(0);
+        try {
+            $result = SyncService::verifyProject($id);
+            flash($result['failed'] === 0 ? 'success' : 'error', $result['message']);
+        } catch (Throwable $e) {
+            flash('error', '校验失败：' . $e->getMessage());
+        }
+        redirect($back);
+    }
+
+    public function deleteProject(int $id): void
+    {
+        $this->requireAdmin();
+        $this->requireCsrf(route_url('/admin'));
+        $project = Database::fetch('SELECT * FROM projects WHERE id = ?', [$id]);
+        if ($project === null) {
+            $this->notFound();
+            return;
+        }
+        SyncService::deleteProjectFiles($project);
+        Database::run('DELETE FROM projects WHERE id = ?', [$id]);
+        app_log('project deleted', ['id' => $id, 'repo' => $project['repo_full']]);
+        flash('success', '项目「' . $project['name'] . '」及其版本记录、镜像文件已删除。');
+        redirect(route_url('/admin'));
+    }
+
+    public function updateSettings(): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/settings');
+        $this->requireCsrf($back);
+        $name = trim((string) ($_POST['site_name'] ?? ''));
+        $url = rtrim(trim((string) ($_POST['site_url'] ?? '')), '/');
+        $desc = trim((string) ($_POST['site_description'] ?? ''));
+        $limit = filter_var($_POST['sync_release_limit'] ?? null, FILTER_VALIDATE_INT);
+        $maxMb = filter_var($_POST['max_asset_mb'] ?? null, FILTER_VALIDATE_INT);
+        $tokenInput = trim((string) ($_POST['github_token'] ?? ''));
+        $clearToken = !empty($_POST['clear_github_token']);
+
+        if ($name === '' || mb_strlen($name, 'UTF-8') > 60) {
+            flash('error', '站点名称需为 1–60 个字符。');
+            redirect($back);
+        }
+        if (!filter_var($url, FILTER_VALIDATE_URL) || !preg_match('~^https?://~i', $url)) {
+            flash('error', '站点地址需以 http:// 或 https:// 开头。');
+            redirect($back);
+        }
+        $parts = parse_url($url);
+        if (isset($parts['query']) || isset($parts['fragment']) || isset($parts['user']) || isset($parts['pass'])) {
+            flash('error', '站点地址不能包含查询参数、锚点或账号信息。');
+            redirect($back);
+        }
+        if (mb_strlen($desc, 'UTF-8') > 200) {
+            flash('error', '站点描述不能超过 200 个字符。');
+            redirect($back);
+        }
+        if ($limit === false || $limit < 1 || $limit > 30) {
+            flash('error', '每个项目同步的版本数需为 1–30。');
+            redirect($back);
+        }
+        if ($maxMb === false || $maxMb < 1 || $maxMb > 2048) {
+            flash('error', '单文件大小上限需为 1–2048 MB。');
+            redirect($back);
+        }
+        if ($tokenInput !== '' && !preg_match('/^[A-Za-z0-9_\-]+$/', $tokenInput)) {
+            flash('error', 'GitHub Token 格式不正确，只应包含字母、数字、下划线或连字符。');
+            redirect($back);
+        }
+        $save = [
+            'site_name' => $name,
+            'site_url' => $url,
+            'site_description' => $desc,
+            'sync_release_limit' => (string) $limit,
+            'max_asset_mb' => (string) $maxMb,
+        ];
+        if ($clearToken) {
+            $save['github_token'] = '';
+        } elseif ($tokenInput !== '') {
+            $save['github_token'] = $tokenInput;
+        }
+        Settings::setMany($save);
+        flash('success', '系统设置已保存。');
+        redirect($back . '#site');
+    }
+
+    public function updatePassword(): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/settings');
+        $this->requireCsrf($back);
+        $current = (string) ($_POST['current_password'] ?? '');
+        $new = (string) ($_POST['new_password'] ?? '');
+        $confirm = (string) ($_POST['new_password_confirm'] ?? '');
+        $admin = Auth::admin();
+        $row = $admin ? Database::fetch('SELECT password_hash FROM admins WHERE id = ?', [$admin['id']]) : null;
+        if ($row === null || !password_verify($current, (string) $row['password_hash'])) {
+            flash('error', '当前密码不正确。');
+            redirect($back . '#password');
+        }
+        if (strlen($new) < 10) {
+            flash('error', '新密码至少需要 10 位字符。');
+            redirect($back . '#password');
+        }
+        if (strlen($new) > 72) {
+            flash('error', '新密码不能超过 72 个字节。');
+            redirect($back . '#password');
+        }
+        if ($new !== $confirm) {
+            flash('error', '两次输入的新密码不一致。');
+            redirect($back . '#password');
+        }
+        Database::run('UPDATE admins SET password_hash = ? WHERE id = ?', [password_hash($new, PASSWORD_DEFAULT), $admin['id']]);
+        session_regenerate_id(true);
+        $_SESSION['admin_id'] = (int) $admin['id'];
+        flash('success', '管理员密码已更新。');
+        redirect($back . '#password');
+    }
+
+    private function requireAdmin(): void
+    {
+        if (!Auth::check()) {
+            if (request_wants_json()) {
+                json_error('请先登录。', 401);
+            }
+            flash('error', '请先登录控制台。');
+            redirect(route_url('/admin/login'));
+        }
+    }
+
+    private function requireCsrf(string $back): void
+    {
+        if (!Csrf::check()) {
+            flash('error', '页面校验已过期，请刷新页面后重试。');
+            redirect($back);
+        }
+    }
+
+    private function notFound(): void
+    {
+        http_response_code(404);
+        render('public/404', [
+            'pageTitle' => '页面不存在 · ' . setting('site_name', CC_NAME),
+            'activeNav' => '',
+        ], 'layouts/admin');
+    }
+}
