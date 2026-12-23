@@ -40,7 +40,7 @@ final class InstallController
         $old = [
             'site_name' => CC_NAME,
             'site_url' => detect_site_url(),
-            'site_description' => '面向国内网络环境的 GitHub Releases 更新检测与校验节点。',
+            'site_description' => 'GitHub Releases 同步、版本检测接口与下载镜像服务。',
             'username' => 'admin',
         ];
         render('install/index', [
@@ -106,7 +106,7 @@ final class InstallController
             $result = Installer::install([
                 'site_name' => $old['site_name'],
                 'site_url' => $old['site_url'],
-                'site_description' => $old['site_description'] !== '' ? $old['site_description'] : '面向国内网络环境的 GitHub Releases 更新检测与校验节点。',
+                'site_description' => $old['site_description'] !== '' ? $old['site_description'] : 'GitHub Releases 同步、版本检测接口与下载镜像服务。',
             ], $old['username'], $password);
             Auth::login((int) $result['admin_id']);
             flash('success', '安装完成。接下来添加第一个要同步的 GitHub 仓库。');

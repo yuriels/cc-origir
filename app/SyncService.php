@@ -346,7 +346,7 @@ final class SyncService
             }
         }
         $message = $failed === 0
-            ? '校验完成：' . $ok . ' 个镜像文件全部通过'
+            ? '校验完成：' . $ok . ' 个镜像文件与本地记录一致'
             : '校验发现 ' . $failed . ' 个异常：' . implode('；', array_slice($errors, 0, 3));
         self::log($projectId, $failed === 0 ? 'ok' : 'error', $message, 0, $ok, 0, $started);
         return ['ok' => $ok, 'failed' => $failed, 'errors' => $errors, 'message' => $message];
@@ -504,6 +504,9 @@ final class SyncService
             $project['latest'] = $latest;
             $project['latest_asset_count'] = $latest !== null
                 ? (int) Database::value('SELECT COUNT(*) FROM assets WHERE release_id = ? AND verified = 1', [$latest['id']])
+                : 0;
+            $project['latest_asset_total'] = $latest !== null
+                ? (int) Database::value('SELECT COUNT(*) FROM assets WHERE release_id = ?', [$latest['id']])
                 : 0;
             $project['latest_asset_bytes'] = $latest !== null
                 ? (int) Database::value('SELECT COALESCE(SUM(size), 0) FROM assets WHERE release_id = ? AND verified = 1', [$latest['id']])

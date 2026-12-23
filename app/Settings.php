@@ -10,7 +10,7 @@ final class Settings
     public const DEFAULTS = [
         'site_name' => 'ORIGIR · CC',
         'site_url' => '',
-        'site_description' => '面向国内网络环境的 GitHub Releases 更新检测与校验节点。',
+        'site_description' => 'GitHub Releases 同步、版本检测接口与下载镜像服务。',
         'github_token' => '',
         'sync_release_limit' => '10',
         'max_asset_mb' => '256',

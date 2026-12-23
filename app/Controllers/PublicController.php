@@ -13,8 +13,8 @@ final class PublicController
         $projects = SyncService::projectsWithLatest(true);
         $stats = SyncService::projectStats();
         render('public/home', [
-            'pageTitle' => $siteName . ' · GitHub Releases 国内更新中继站',
-            'metaDescription' => (string) setting('site_description', '面向国内网络环境的 GitHub Releases 更新检测与校验节点。'),
+            'pageTitle' => $siteName . ' · GitHub Releases 同步与镜像',
+            'metaDescription' => (string) setting('site_description', 'GitHub Releases 同步、版本检测接口与下载镜像服务。'),
             'activeNav' => 'home',
             'projects' => $projects,
             'stats' => $stats,
@@ -54,7 +54,7 @@ final class PublicController
         $example = (string) ($projects[0]['slug'] ?? 'pixora');
         render('public/docs', [
             'pageTitle' => 'API 文档 · ' . setting('site_name', CC_NAME),
-            'metaDescription' => 'ORIGIR · CC 更新检测、下载镜像、校验与 GitHub 兼容接口文档。',
+            'metaDescription' => 'ORIGIR · CC 更新检测、下载镜像与 GitHub 兼容接口文档。',
             'activeNav' => 'docs',
             'baseUrl' => base_url(),
             'exampleSlug' => $example,

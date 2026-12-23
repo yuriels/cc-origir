@@ -3,7 +3,7 @@
 [![PHP](https://img.shields.io/badge/PHP-8.2%2B-777BB4?logo=php&logoColor=white)](#环境要求)
 [![SQLite](https://img.shields.io/badge/Database-SQLite-003B57?logo=sqlite&logoColor=white)](#技术栈)
 [![No Build Step](https://img.shields.io/badge/build-none-2ea44f)](#技术栈)
-[![Version](https://img.shields.io/badge/version-1.0.0-2ea44f)](#)
+[![Version](https://img.shields.io/badge/version-1.1.0-2ea44f)](#)
 
 一个可自托管的 **GitHub Releases 更新中继站**：同步多个 GitHub 仓库的 Releases、更新说明与附件到本地镜像，逐个校验文件大小与 SHA-256，再对外提供国内可访问的版本检测 API、GitHub Releases 兼容接口、下载镜像与校验文件。
 

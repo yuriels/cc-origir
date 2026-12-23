@@ -7,7 +7,7 @@ $failures = $failures ?? [];
     <div class="auth-card-head">
         <span class="eyebrow">SETUP // CC-01</span>
         <h1>部署更新中继站</h1>
-        <p>约 1 分钟完成初始化。安装向导会创建管理员账号、SQLite 数据库，并锁定安装入口。</p>
+        <p>安装向导会创建管理员账号与 SQLite 数据库，并生成安装锁文件。</p>
     </div>
 
     <?php if ($errors): ?>

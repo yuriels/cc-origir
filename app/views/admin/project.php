@@ -163,7 +163,7 @@ $statusMap = [
         <div>
             <span class="eyebrow">RELEASES</span>
             <h2>已同步版本</h2>
-            <p>共 <?= count($releases) ?> 个版本。未通过校验的文件不会对外提供下载。</p>
+            <p>共 <?= count($releases) ?> 个版本。同步核对未通过的文件不会对外提供下载。</p>
         </div>
         <a class="text-link" href="<?= e(route_url('/admin/logs')) ?>">查看同步日志<?= icon('arrow-right') ?></a>
     </div>
@@ -221,9 +221,9 @@ $statusMap = [
                                             </td>
                                             <td>
                                                 <?php if ($verified): ?>
-                                                    <span class="status-badge status-verified"><?= icon('shield') ?>已校验</span>
+                                                    <span class="status-badge status-verified"><?= icon('check') ?>本地复算一致</span>
                                                 <?php else: ?>
-                                                    <span class="status-badge status-error"><?= icon('alert') ?>未通过</span>
+                                                    <span class="status-badge status-error"><?= icon('alert') ?>复算不一致</span>
                                                 <?php endif; ?>
                                             </td>
                                             <td class="cell-actions">

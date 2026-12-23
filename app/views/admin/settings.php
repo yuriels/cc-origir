@@ -45,7 +45,7 @@
             <?php endif; ?>
             <div class="form-note-box">
                 <strong>Token 权限建议</strong>
-                <p>经典 Token 勾选 <code>public_repo</code>（仅读取公开仓库时也可不勾选任何 scope，但额度提升较少）；Fine-grained Token 只需对目标仓库授予 <code>Contents: Read-only</code> 与 <code>Metadata: Read-only</code>。Token 仅保存在本地数据库，不会输出到前端或日志。</p>
+                <p>经典 Token 勾选 <code>public_repo</code>（仅读取公开仓库时也可不勾选任何 scope，但额度提升较少）；Fine-grained Token 只需对目标仓库授予 <code>Contents: Read-only</code> 与 <code>Metadata: Read-only</code>。Token 保存在本站 SQLite 数据库的 <code>settings</code> 表中，表单不会回显；请限制 <code>storage/</code> 目录与数据库文件的访问权限。</p>
             </div>
             <div class="field-row">
                 <label class="field">
@@ -72,7 +72,7 @@
                     <h2>定时同步</h2>
                 </div>
             </div>
-            <p class="side-note">建议每 10–30 分钟执行一次，让国内节点与 GitHub 保持同步。把下面的命令加入服务器 crontab（宝塔面板：计划任务 → Shell 脚本）。</p>
+            <p class="side-note">建议每 10–30 分钟执行一次，让本地镜像与 GitHub 保持同步。把下面的命令加入服务器 crontab（宝塔面板：计划任务 → Shell 脚本）。</p>
             <div class="code-card code-card-sm">
                 <div class="terminal-bar">
                     <span class="console-dots" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -131,7 +131,7 @@
         <div>
             <span class="eyebrow">SECURITY</span>
             <h2>修改管理员密码</h2>
-            <p>修改成功后当前会话会保留；其他已登录会话不受影响。建议至少 12 位并包含大小写与数字。</p>
+            <p>修改成功后当前会话会保留；其他已登录会话不受影响。新密码至少 10 位，建议混合大小写字母、数字与符号。</p>
         </div>
     </div>
     <form method="post" action="<?= e(route_url('/admin/settings/password')) ?>" class="form-stack">

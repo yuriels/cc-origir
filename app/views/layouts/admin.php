@@ -13,7 +13,7 @@ $navItems = [
     ['key' => 'settings', 'label' => '系统设置', 'href' => route_url('/admin/settings'), 'icon' => 'settings'],
 ];
 $topbarTitles = [
-    'dashboard' => ['发布控制台', '同步 GitHub Releases，校验并分发所有站点的更新包。'],
+    'dashboard' => ['发布控制台', '同步 GitHub Releases，记录文件大小与 SHA-256，并提供镜像下载。'],
     'logs' => ['同步日志', '查看全部同步、校验与错误记录。'],
     'settings' => ['系统设置', '站点地址、GitHub Token、同步参数与管理员密码。'],
 ];

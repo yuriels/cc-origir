@@ -41,7 +41,7 @@ $jsConfig = [
     <div class="footer-main">
         <div class="footer-brand">
             <?= brand_html('brand brand-footer') ?>
-            <p>把 GitHub Releases 同步到国内，提供稳定的更新检测、下载镜像与 SHA-256 校验。所有站点共用同一个更新中继节点。</p>
+            <p>从 GitHub Releases 同步版本与附件，提供版本检测接口、下载镜像与 .sha256 校验文件。</p>
         </div>
         <div class="footer-cols">
             <div>
@@ -64,7 +64,7 @@ $jsConfig = [
     </div>
     <div class="footer-bottom">
         <span>© <?= date('Y') ?> ORIGIR · CC — Release Relay</span>
-        <span class="footer-mono">SYNC FROM GITHUB · SERVED FROM CN · VERIFIED BY SHA-256</span>
+        <span class="footer-mono">MIRRORED FROM GITHUB · SHA-256 CHECKSUMS</span>
     </div>
 </footer>
 

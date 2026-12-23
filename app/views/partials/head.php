@@ -1,7 +1,7 @@
 <?php
 $siteName = setting('site_name', CC_NAME);
 $pageTitle = $pageTitle ?? $siteName;
-$metaDescription = $metaDescription ?? (string) setting('site_description', '面向国内网络环境的 GitHub Releases 更新检测与校验节点。');
+$metaDescription = $metaDescription ?? (string) setting('site_description', 'GitHub Releases 同步、版本检测接口与下载镜像服务。');
 ?>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

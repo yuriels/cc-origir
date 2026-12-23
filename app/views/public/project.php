@@ -17,6 +17,14 @@ if ($latest === null && $releases !== []) {
     $latest = $releases[0];
     $latestTag = (string) $latest['tag'];
 }
+$latestAssets = $latest['assets'] ?? [];
+$latestVerifiedCount = 0;
+foreach ($latestAssets as $asset) {
+    if ((int) ($asset['verified'] ?? 0) === 1) {
+        $latestVerifiedCount++;
+    }
+}
+$latestAllVerified = $latestAssets !== [] && $latestVerifiedCount === count($latestAssets);
 ?>
 <div class="page-shell">
     <nav class="breadcrumb" aria-label="面包屑">
@@ -45,7 +53,13 @@ if ($latest === null && $releases !== []) {
             <?php else: ?>
                 <span class="project-hero-date">等待首次同步</span>
             <?php endif; ?>
-            <span class="status-badge status-verified"><?= icon('shield') ?>镜像已校验</span>
+            <?php if ($latestAllVerified): ?>
+                <span class="status-badge status-verified"><?= icon('check') ?>SHA-256 已记录</span>
+            <?php elseif ($latest !== null): ?>
+                <span class="status-badge status-pending"><?= icon('clock') ?>部分文件待核对</span>
+            <?php else: ?>
+                <span class="status-badge status-pending"><?= icon('clock') ?>等待同步</span>
+            <?php endif; ?>
         </div>
     </header>
 
@@ -86,7 +100,7 @@ if ($latest === null && $releases !== []) {
                         <div class="assets-block">
                             <div class="assets-head">
                                 <h3>镜像文件 <span class="count"><?= count($latest['assets']) ?></span></h3>
-                                <span class="assets-hint"><?= icon('shield') ?>下载前可用 .sha256 文件核对哈希</span>
+                                <span class="assets-hint"><?= icon('shield') ?>下载后可对照 .sha256 文件核对哈希</span>
                             </div>
                             <?php if ($latest['assets'] === []): ?>
                                 <p class="muted-note">该版本在同步时没有可用的附件。</p>
@@ -178,7 +192,7 @@ if ($latest === null && $releases !== []) {
                         <h3>GitHub 兼容端点</h3>
                     </div>
                 </div>
-                <p class="side-note">现有 GitHub Releases 更新检测逻辑，可把 API 基址指向本站。</p>
+                <p class="side-note">已有的 GitHub Releases 更新检测逻辑，可将 API 基址改为本站。</p>
                 <div class="endpoint-list">
                     <div class="endpoint-item">
                         <span class="method">GET</span>
@@ -197,10 +211,11 @@ if ($latest === null && $releases !== []) {
                 </div>
                 <ol class="verify-steps">
                     <li>下载文件与同名的 <code>.sha256</code> 校验文件。</li>
-                    <li>比对本地计算的 SHA-256 与校验文件内容，或直接读取响应头 <code>X-Checksum-Sha256</code>。</li>
-                    <li>校验失败说明传输异常，请重新下载，不要解压或运行。</li>
+                    <li>比对本地计算的 SHA-256 与校验文件内容，或读取响应头 <code>X-Checksum-Sha256</code>。</li>
+                    <li>结果不一致时，请不要解压或运行，重新下载后再核对。</li>
                 </ol>
                 <div class="code-inline-block"><code>sha256sum -c release.zip.sha256</code></div>
+                <p class="side-note">哈希比对用于确认文件与同步时记录的内容一致，不检查文件内容是否安全，也不能替代对发布来源的信任判断。如有疑问，请对照 GitHub 原始发布页。</p>
             </div>
         </aside>
     </div>

@@ -35,7 +35,7 @@ $statusLabels = [
     <div class="admin-stat">
         <span class="stat-label">镜像文件</span>
         <strong><?= e((string) $stats['assets']) ?></strong>
-        <span class="stat-note">已校验资产</span>
+        <span class="stat-note">已记录 SHA-256</span>
     </div>
     <div class="admin-stat">
         <span class="stat-label">镜像占用</span>
@@ -54,7 +54,7 @@ $statusLabels = [
         <div>
             <span class="eyebrow">PROJECTS</span>
             <h2>同步项目</h2>
-            <p>从 GitHub Releases 拉取版本、说明和附件，并在本地完成 SHA-256 校验后对外分发。</p>
+            <p>从 GitHub Releases 拉取版本、说明和附件，记录文件大小与 SHA-256，并提供镜像下载。</p>
         </div>
         <div class="panel-actions">
             <form method="post" action="<?= e(route_url('/admin/sync-all')) ?>" data-loading-form>

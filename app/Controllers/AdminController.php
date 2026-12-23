@@ -139,7 +139,7 @@ final class AdminController
         if ($results === []) {
             flash('info', '还没有项目可校验。');
         } elseif ($failed === 0) {
-            flash('success', '全部校验通过：共 ' . $ok . ' 个镜像文件，SHA-256 与大小完全一致。');
+            flash('success', '校验完成：共 ' . $ok . ' 个镜像文件的 SHA-256 与大小均与本地记录一致。');
         } else {
             flash('error', '校验发现 ' . $failed . ' 个异常文件：' . implode('；', array_slice($errors, 0, 3)));
         }
