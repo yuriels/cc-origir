@@ -4,7 +4,10 @@
 /** @var array<int, array<string, mixed>> $logs */
 /** @var string $publicUrl */
 /** @var string $apiLatest */
+/** @var int $uploadLimit */
+/** @var string $uploadTag */
 $id = (int) $project['id'];
+$uploadTag = $uploadTag ?? '';
 $slug = (string) $project['slug'];
 $apiReleases = api_url('/api/v1/projects/' . rawurlencode($slug) . '/releases');
 $githubLatest = api_url('/repos/' . $project['repo_owner'] . '/' . $project['repo_name'] . '/releases/latest');
@@ -157,6 +160,52 @@ $statusMap = [
         </section>
     </div>
 </div>
+
+<section class="panel" id="upload">
+    <div class="panel-head">
+        <div>
+            <span class="eyebrow">MANUAL UPLOAD</span>
+            <h2>手动上传更新包</h2>
+            <p>上传 ZIP 压缩包作为指定版本的镜像文件。保存前会自动检查 ZIP 结构、计算 SHA-256，并按大小上限校验；如填写了预期 SHA-256，只有一致时才会保存。</p>
+        </div>
+    </div>
+    <form method="post" action="<?= e(route_url('/admin/projects/' . $id . '/upload')) ?>" enctype="multipart/form-data" class="form-stack" data-loading-form>
+        <?= \Origir\CC\Csrf::field() ?>
+        <div class="field-row">
+            <label class="field">
+                <span class="field-label">版本标签 <em>必填，如 v1.2.0；不存在时会新建版本记录</em></span>
+                <span class="input-wrap"><input type="text" name="tag" value="<?= e($uploadTag) ?>" maxlength="80" placeholder="v1.0.0" required autocomplete="off" spellcheck="false" list="upload-tags"></span>
+            </label>
+            <label class="field">
+                <span class="field-label">版本名称 <em>选填，仅新建版本时使用</em></span>
+                <span class="input-wrap"><input type="text" name="name" maxlength="120" placeholder="默认使用版本标签"></span>
+            </label>
+        </div>
+        <datalist id="upload-tags">
+            <?php foreach ($releases as $release): ?>
+                <option value="<?= e($release['tag']) ?>"></option>
+            <?php endforeach; ?>
+        </datalist>
+        <div class="field-row">
+            <label class="field">
+                <span class="field-label">ZIP 更新包 <em>仅支持 .zip，最大 <?= e(format_bytes((int) $uploadLimit)) ?></em></span>
+                <span class="input-wrap"><input type="file" name="package" accept=".zip,application/zip" required></span>
+            </label>
+            <label class="field">
+                <span class="field-label">预期 SHA-256 <em>选填；填写后上传文件的 SHA-256 必须与此一致</em></span>
+                <span class="input-wrap"><input type="text" name="sha256" maxlength="64" placeholder="64 位十六进制，可留空" autocomplete="off" spellcheck="false"></span>
+            </label>
+        </div>
+        <label class="field">
+            <span class="field-label">更新说明 <em>选填，仅新建版本时使用</em></span>
+            <span class="input-wrap"><textarea name="notes" rows="2" maxlength="5000" placeholder="该版本的更新内容…"></textarea></span>
+        </label>
+        <div class="form-actions-between">
+            <button type="submit" class="btn btn-primary"><?= icon('upload') ?><span data-loading-label="上传并校验中…">上传并校验</span></button>
+            <span class="form-note">同名文件会替换旧文件；下次从 GitHub 同步时，同名资产可能被上游文件覆盖。大小上限同时受 PHP upload_max_filesize / post_max_size 限制。</span>
+        </div>
+    </form>
+</section>
 
 <section class="panel">
     <div class="panel-head">

@@ -39,10 +39,47 @@ final class Application
                 }
                 redirect(install_url('/setup'));
             }
+            $this->registerScheduledSync($path);
             $this->dispatch($method, $path);
         } catch (Throwable $e) {
             $this->handleException($e, $path);
         }
+    }
+
+    /**
+     * 在页面响应结束后按后台设置执行到期的定时同步（无服务器 cron 时也可工作）。
+     */
+    private function registerScheduledSync(string $path): void
+    {
+        if (PHP_SAPI === 'cli') {
+            return;
+        }
+        if (str_starts_with($path, '/api/') || str_starts_with($path, '/repos/') || str_starts_with($path, '/download/')) {
+            return;
+        }
+        register_shutdown_function(static function (): void {
+            try {
+                if (session_status() === PHP_SESSION_ACTIVE) {
+                    session_write_close();
+                }
+                if (!SyncService::scheduledSyncDue()) {
+                    return;
+                }
+                ignore_user_abort(true);
+                if (function_exists('fastcgi_finish_request')) {
+                    @fastcgi_finish_request();
+                } else {
+                    while (ob_get_level() > 0) {
+                        @ob_end_flush();
+                    }
+                    @flush();
+                }
+                @set_time_limit(0);
+                SyncService::runScheduledSyncIfDue();
+            } catch (Throwable $e) {
+                app_log('scheduled sync hook failed', ['error' => $e->getMessage()]);
+            }
+        });
     }
 
     private function resolvePath(): string
@@ -136,6 +173,10 @@ final class Application
             (new AdminController())->updatePassword();
             return;
         }
+        if ($path === '/admin/settings/schedule' && $method === 'POST') {
+            (new AdminController())->updateSchedule();
+            return;
+        }
         if (preg_match('~^/admin/projects/(\d+)$~', $path, $m) && $method === 'GET') {
             (new AdminController())->project((int) $m[1]);
             return;
@@ -150,6 +191,10 @@ final class Application
         }
         if (preg_match('~^/admin/projects/(\d+)/verify$~', $path, $m) && $method === 'POST') {
             (new AdminController())->verifyProject((int) $m[1]);
+            return;
+        }
+        if (preg_match('~^/admin/projects/(\d+)/upload$~', $path, $m) && $method === 'POST') {
+            (new AdminController())->uploadPackage((int) $m[1]);
             return;
         }
         if (preg_match('~^/admin/projects/(\d+)/delete$~', $path, $m) && $method === 'POST') {

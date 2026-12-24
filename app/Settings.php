@@ -14,6 +14,10 @@ final class Settings
         'github_token' => '',
         'sync_release_limit' => '10',
         'max_asset_mb' => '256',
+        'auto_sync_enabled' => '0',
+        'auto_sync_interval' => '15',
+        'auto_sync_last_at' => '',
+        'auto_sync_last_result' => '',
     ];
 
     public static function all(): array

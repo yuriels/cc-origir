@@ -2,6 +2,15 @@
 /** @var array<string, mixed> $values */
 /** @var bool $hasToken */
 /** @var array<int, array<string, mixed>> $syncLogs */
+/** @var array{enabled:bool, interval:int, last_at:?string, last_result:string, next_at:?string, due:bool} $schedule */
+$schedule = $schedule ?? [
+    'enabled' => false,
+    'interval' => 15,
+    'last_at' => null,
+    'last_result' => '',
+    'next_at' => null,
+    'due' => false,
+];
 ?>
 <div class="settings-layout">
     <form method="post" action="<?= e(route_url('/admin/settings/update')) ?>" class="panel settings-panel">
@@ -65,21 +74,40 @@
     </form>
 
     <div class="stack-col">
-        <section class="panel">
+        <section class="panel" id="schedule">
             <div class="panel-head panel-head-compact">
                 <div>
-                    <span class="eyebrow">CRON</span>
+                    <span class="eyebrow">SCHEDULE</span>
                     <h2>定时同步</h2>
                 </div>
             </div>
-            <p class="side-note">建议每 10–30 分钟执行一次，让本地镜像与 GitHub 保持同步。把下面的命令加入服务器 crontab（宝塔面板：计划任务 → Shell 脚本）。</p>
+            <p class="side-note">开启后，站点在有页面访问时检查是否到达间隔，并在页面响应返回后于后台同步全部启用项目。适合无法配置服务器计划任务的环境；文件较多或同步耗时较长时，建议改用下方命令行。</p>
+            <form method="post" action="<?= e(route_url('/admin/settings/schedule')) ?>" class="form-stack">
+                <?= \Origir\CC\Csrf::field() ?>
+                <label class="check-row check-row-compact">
+                    <input type="checkbox" name="auto_sync_enabled" value="1"<?= $schedule['enabled'] ? ' checked' : '' ?>>
+                    <span><strong>开启自动定时同步</strong><em>关闭后不会自动触发，仍可手动同步或使用命令行</em></span>
+                </label>
+                <label class="field">
+                    <span class="field-label">同步间隔（分钟） <em>1–1440，默认 15</em></span>
+                    <span class="input-wrap"><input type="number" name="auto_sync_interval" value="<?= e((string) $schedule['interval']) ?>" min="1" max="1440" required></span>
+                </label>
+                <dl class="meta-list">
+                    <div><dt>上次定时同步</dt><dd><?= e($schedule['last_at'] ? format_datetime($schedule['last_at']) : '尚未执行') ?></dd></div>
+                    <div><dt>上次结果</dt><dd><?= e($schedule['last_result'] !== '' ? $schedule['last_result'] : '—') ?></dd></div>
+                    <div><dt>下次执行</dt><dd><?= e(!$schedule['enabled'] ? '未开启' : ($schedule['due'] ? '下次页面访问时' : format_datetime($schedule['next_at']))) ?></dd></div>
+                </dl>
+                <button type="submit" class="btn btn-primary btn-sm"><?= icon('check') ?>保存定时设置</button>
+            </form>
+            <div class="field-divider"><span>命令行（可选）</span></div>
+            <p class="side-note">也可把下方命令加入服务器 crontab（宝塔面板：计划任务 → Shell 脚本）。<code>--due</code> 会遵循上方开关与间隔，仅到期时执行。</p>
             <div class="code-card code-card-sm">
                 <div class="terminal-bar">
                     <span class="console-dots" aria-hidden="true"><i></i><i></i><i></i></span>
                     <span>crontab</span>
-                    <button type="button" class="copy-mini" data-copy-text="*/15 * * * * /usr/bin/php <?= e(ROOT_PATH) ?>/bin/sync.php >> <?= e(STORAGE_PATH) ?>/logs/cron.log 2>&amp;1" data-toast="已复制定时任务"><?= icon('copy') ?>复制</button>
+                    <button type="button" class="copy-mini" data-copy-text="*/15 * * * * /usr/bin/php <?= e(ROOT_PATH) ?>/bin/sync.php --due >> <?= e(STORAGE_PATH) ?>/logs/cron.log 2>&amp;1" data-toast="已复制定时任务"><?= icon('copy') ?>复制</button>
                 </div>
-                <pre class="code-block"><code>*/15 * * * * /usr/bin/php <?= e(ROOT_PATH) ?>/bin/sync.php &gt;&gt; <?= e(STORAGE_PATH) ?>/logs/cron.log 2&gt;&amp;1</code></pre>
+                <pre class="code-block"><code>*/15 * * * * /usr/bin/php <?= e(ROOT_PATH) ?>/bin/sync.php --due &gt;&gt; <?= e(STORAGE_PATH) ?>/logs/cron.log 2&gt;&amp;1</code></pre>
             </div>
             <p class="side-note">仅校验文件（不拉取 GitHub）：<code>php bin/sync.php --verify</code>；仅同步指定项目：<code>php bin/sync.php pixora</code>。如站点位于子目录，命令相同。</p>
         </section>

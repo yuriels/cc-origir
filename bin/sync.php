@@ -7,6 +7,7 @@ declare(strict_types=1);
  *   php bin/sync.php           同步全部启用项目
  *   php bin/sync.php pixora    只同步指定 slug
  *   php bin/sync.php --verify  只校验本地镜像文件
+ *   php bin/sync.php --due     按后台“定时同步”设置执行（未启用或未到期则跳过）
  */
 
 if (PHP_SAPI !== 'cli') {
@@ -25,6 +26,7 @@ use Origir\CC\SyncService;
 
 $args = array_slice($argv, 1);
 $verifyOnly = in_array('--verify', $args, true);
+$dueOnly = in_array('--due', $args, true);
 $slug = null;
 foreach ($args as $arg) {
     if ($arg !== '' && !str_starts_with($arg, '--')) {
@@ -50,7 +52,13 @@ if ($verifyOnly) {
     exit($failed > 0 ? 2 : 0);
 }
 
-if ($slug !== null) {
+if ($dueOnly) {
+    $results = SyncService::runScheduledSyncIfDue();
+    if ($results === null) {
+        echo "未开启定时同步、尚未到期，或已有同步任务正在运行，本次跳过。\n";
+        exit(0);
+    }
+} elseif ($slug !== null) {
     $project = Database::fetch('SELECT * FROM projects WHERE slug = ?', [$slug]);
     if ($project === null) {
         fwrite(STDERR, "未找到项目：{$slug}\n");

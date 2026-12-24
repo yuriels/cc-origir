@@ -27,6 +27,287 @@ final class SyncService
     }
 
     /**
+     * 手动上传更新包：检查 ZIP 结构、大小与 SHA-256 后保存为指定版本的镜像资产。
+     *
+     * @return array{tag:string, filename:string, size:int, sha256:string, release_created:bool, replaced:bool}
+     */
+    public static function uploadPackage(
+        int $projectId,
+        string $tmpPath,
+        string $originalName,
+        string $tagInput,
+        string $releaseName = '',
+        string $releaseBody = '',
+        ?string $expectedSha256 = null
+    ): array {
+        $project = Database::fetch('SELECT * FROM projects WHERE id = ?', [$projectId]);
+        if ($project === null) {
+            throw new RuntimeException('项目不存在。');
+        }
+        $started = microtime(true);
+        try {
+            $result = self::performUpload($project, $tmpPath, $originalName, $tagInput, $releaseName, $releaseBody, $expectedSha256);
+            $message = '手动上传：' . $result['filename'] . ' → ' . $result['tag'] . '（ZIP 结构检查通过，已记录 SHA-256）';
+            self::log($projectId, 'ok', $message, $result['release_created'] ? 1 : 0, 1, $result['size'], $started);
+            return $result;
+        } catch (Throwable $e) {
+            self::log($projectId, 'error', '手动上传失败：' . $e->getMessage(), 0, 0, 0, $started);
+            throw $e;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $project
+     * @return array{tag:string, filename:string, size:int, sha256:string, release_created:bool, replaced:bool}
+     */
+    private static function performUpload(
+        array $project,
+        string $tmpPath,
+        string $originalName,
+        string $tagInput,
+        string $releaseName,
+        string $releaseBody,
+        ?string $expectedSha256
+    ): array {
+        $tag = trim($tagInput);
+        if (!preg_match('~^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$~', $tag)) {
+            throw new RuntimeException('版本标签需以字母或数字开头，只能包含字母、数字、点、下划线、加号或连字符，长度不超过 80 个字符。');
+        }
+        if (!is_file($tmpPath) || !is_readable($tmpPath)) {
+            throw new RuntimeException('未收到上传文件或临时文件不可读。');
+        }
+        $size = (int) filesize($tmpPath);
+        if ($size <= 0) {
+            throw new RuntimeException('上传文件为空。');
+        }
+        $maxBytes = max(1, min(2048, (int) setting('max_asset_mb', 256))) * 1024 * 1024;
+        if ($size > $maxBytes) {
+            throw new RuntimeException('文件超过大小上限（当前上限 ' . format_bytes($maxBytes) . '）。');
+        }
+
+        $filename = safe_filename($originalName, 'package.zip');
+        if (!preg_match('~\.zip$~i', $filename)) {
+            throw new RuntimeException('仅支持上传 .zip 压缩包。');
+        }
+        $stem = pathinfo($filename, PATHINFO_FILENAME);
+        if (!preg_match('/[A-Za-z0-9]/', $stem)) {
+            $filename = safe_segment((string) $project['slug'], 'package') . '-' . safe_segment($tag, 'release') . '.zip';
+        }
+
+        $head = (string) @file_get_contents($tmpPath, false, null, 0, 4);
+        if (!in_array($head, ["PK\x03\x04", "PK\x05\x06", "PK\x07\x08"], true)) {
+            throw new RuntimeException('文件不是有效的 ZIP 压缩包。');
+        }
+        if (class_exists(\ZipArchive::class)) {
+            $zip = new \ZipArchive();
+            $opened = $zip->open($tmpPath, \ZipArchive::CHECKCONS);
+            if ($opened !== true) {
+                throw new RuntimeException('ZIP 压缩包结构校验未通过，文件可能已损坏。');
+            }
+            $entries = (int) $zip->numFiles;
+            $zip->close();
+            if ($entries < 1) {
+                throw new RuntimeException('ZIP 压缩包内没有文件。');
+            }
+        }
+
+        $sha = hash_file('sha256', $tmpPath);
+        if (!is_string($sha) || $sha === '') {
+            throw new RuntimeException('无法计算上传文件的 SHA-256。');
+        }
+        $expected = null;
+        if ($expectedSha256 !== null && trim($expectedSha256) !== '') {
+            $expected = strtolower(preg_replace('~^sha256:~i', '', trim($expectedSha256)) ?? '');
+            if (!preg_match('/^[0-9a-f]{64}$/', $expected)) {
+                throw new RuntimeException('预期 SHA-256 格式不正确，应为 64 位十六进制。');
+            }
+            if (!hash_equals($expected, $sha)) {
+                throw new RuntimeException('SHA-256 与填写的预期值不一致，已拒绝保存。');
+            }
+        }
+
+        $slug = (string) $project['slug'];
+        $tagDir = safe_segment($tag, 'release');
+        $localPath = 'mirrors/' . $slug . '/' . $tagDir . '/' . $filename;
+        $fullPath = STORAGE_PATH . '/' . $localPath;
+        $now = date('Y-m-d H:i:s');
+
+        Filesystem::ensureDir(dirname($fullPath));
+        $staging = STORAGE_PATH . '/tmp/upload-' . bin2hex(random_bytes(6)) . '.part';
+        if (!@copy($tmpPath, $staging)) {
+            throw new RuntimeException('无法保存上传文件，请检查 storage/ 目录权限与磁盘空间。');
+        }
+        if (!@rename($staging, $fullPath)) {
+            if (!@copy($staging, $fullPath)) {
+                @unlink($staging);
+                throw new RuntimeException('无法保存上传文件，请检查 storage/ 目录权限与磁盘空间。');
+            }
+            @unlink($staging);
+        }
+
+        $existingRelease = Database::fetch('SELECT * FROM releases WHERE project_id = ? AND tag = ?', [(int) $project['id'], $tag]);
+        $releaseCreated = false;
+        if ($existingRelease === null) {
+            $name = trim($releaseName);
+            if ($name === '') {
+                $name = $tag;
+            }
+            $body = trim($releaseBody);
+            $releaseId = Database::insert('releases', [
+                'project_id' => (int) $project['id'],
+                'github_release_id' => null,
+                'tag' => $tag,
+                'name' => mb_substr($name, 0, 120, 'UTF-8'),
+                'body' => mb_substr($body, 0, 5000, 'UTF-8'),
+                'html_url' => '',
+                'target_commitish' => '',
+                'prerelease' => 0,
+                'draft' => 0,
+                'published_at' => $now,
+                'zipball_url' => '',
+                'synced_at' => $now,
+            ]);
+            $releaseCreated = true;
+        } else {
+            $releaseId = (int) $existingRelease['id'];
+        }
+        $existingAsset = Database::fetch('SELECT id FROM assets WHERE release_id = ? AND filename = ?', [$releaseId, $filename]);
+
+        self::upsertAsset($releaseId, [
+            'filename' => $filename,
+            'content_type' => 'application/zip',
+            'size' => $size,
+            'sha256' => $sha,
+            'github_url' => '',
+            'local_path' => $localPath,
+            'is_source' => 0,
+            'verified' => 1,
+            'verified_at' => $now,
+            'synced_at' => $now,
+        ]);
+
+        return [
+            'tag' => $tag,
+            'filename' => $filename,
+            'size' => $size,
+            'sha256' => $sha,
+            'release_created' => $releaseCreated,
+            'replaced' => $existingAsset !== null,
+        ];
+    }
+
+    public static function scheduledSyncInterval(): int
+    {
+        return max(1, min(1440, (int) setting('auto_sync_interval', 15)));
+    }
+
+    /**
+     * @return array{enabled:bool, interval:int, last_at:?string, last_result:string, next_at:?string, due:bool}
+     */
+    public static function scheduledSyncState(): array
+    {
+        $enabled = setting_on('auto_sync_enabled');
+        $interval = self::scheduledSyncInterval();
+        $lastAt = trim((string) setting('auto_sync_last_at', ''));
+        $lastTs = $lastAt !== '' ? strtotime($lastAt) : false;
+        if ($lastTs === false) {
+            $lastTs = null;
+        }
+        $due = $enabled && ($lastTs === null || (time() - $lastTs) >= $interval * 60);
+        $nextTs = null;
+        if ($enabled) {
+            $nextTs = $lastTs !== null ? $lastTs + $interval * 60 : time();
+        }
+        return [
+            'enabled' => $enabled,
+            'interval' => $interval,
+            'last_at' => $lastTs !== null ? date('Y-m-d H:i:s', $lastTs) : null,
+            'last_result' => (string) setting('auto_sync_last_result', ''),
+            'next_at' => $nextTs !== null ? date('Y-m-d H:i:s', $nextTs) : null,
+            'due' => $due,
+        ];
+    }
+
+    public static function scheduledSyncDue(): bool
+    {
+        return self::scheduledSyncState()['due'];
+    }
+
+    /**
+     * 执行到期的定时同步。未开启、未到期或已有任务在运行时返回 null。
+     *
+     * @return array<int, array<string, mixed>>|null
+     */
+    public static function runScheduledSyncIfDue(): ?array
+    {
+        if (!self::scheduledSyncDue()) {
+            return null;
+        }
+        $lockDir = STORAGE_PATH . '/tmp';
+        if (!is_dir($lockDir)) {
+            @mkdir($lockDir, 0755, true);
+        }
+        $lock = @fopen($lockDir . '/auto-sync.lock', 'c');
+        if ($lock === false) {
+            return null;
+        }
+        if (!flock($lock, LOCK_EX | LOCK_NB)) {
+            fclose($lock);
+            return null;
+        }
+        try {
+            // 取得锁后再次确认，避免并发请求重复执行。
+            if (!self::scheduledSyncDue()) {
+                return null;
+            }
+            Settings::setMany([
+                'auto_sync_last_at' => date('Y-m-d H:i:s'),
+                'auto_sync_last_result' => '正在同步…',
+            ]);
+            app_log('scheduled sync started');
+            try {
+                $results = self::syncAll();
+            } catch (Throwable $e) {
+                Settings::set('auto_sync_last_result', '执行失败：' . $e->getMessage());
+                app_log('scheduled sync failed', ['error' => $e->getMessage()]);
+                return null;
+            }
+            $ok = 0;
+            $partial = 0;
+            $failed = 0;
+            $firstError = '';
+            foreach ($results as $result) {
+                if ($result['status'] === 'ok') {
+                    $ok++;
+                    continue;
+                }
+                if ($result['status'] === 'partial') {
+                    $partial++;
+                } else {
+                    $failed++;
+                }
+                if ($firstError === '') {
+                    $firstError = $result['name'] . '：' . $result['message'];
+                }
+            }
+            if ($results === []) {
+                $message = '没有启用的项目';
+            } else {
+                $message = '完成：' . $ok . ' 个正常，' . $partial . ' 个部分异常，' . $failed . ' 个失败';
+                if ($firstError !== '') {
+                    $message .= '（' . mb_strimwidth($firstError, 0, 120, '…', 'UTF-8') . '）';
+                }
+            }
+            Settings::set('auto_sync_last_result', $message);
+            app_log('scheduled sync finished', ['ok' => $ok, 'partial' => $partial, 'failed' => $failed]);
+            return $results;
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+    }
+
+    /**
      * 同步单个项目的 GitHub Releases 与附件到本地镜像，逐个文件计算并校验 SHA-256。
      *
      * @return array{project_id:int, slug:string, name:string, status:string, message:string, releases:int, assets:int, bytes:int}

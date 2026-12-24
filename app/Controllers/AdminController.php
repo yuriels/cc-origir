@@ -29,6 +29,7 @@ final class AdminController
             'logs' => $logs,
             'diskFree' => $diskFree !== false ? (int) $diskFree : null,
             'tokenConfigured' => SyncService::token() !== '',
+            'schedule' => SyncService::scheduledSyncState(),
         ], 'layouts/admin');
     }
 
@@ -55,6 +56,8 @@ final class AdminController
             'logs' => $logs,
             'publicUrl' => route_url('/p/' . rawurlencode((string) $project['slug'])),
             'apiLatest' => api_url('/api/v1/projects/' . rawurlencode((string) $project['slug']) . '/latest'),
+            'uploadLimit' => upload_limit_bytes(),
+            'uploadTag' => (string) ($releases[0]['tag'] ?? ''),
         ], 'layouts/admin');
     }
 
@@ -86,6 +89,7 @@ final class AdminController
             ],
             'hasToken' => SyncService::token() !== '',
             'syncLogs' => SyncService::recentLogs(5),
+            'schedule' => SyncService::scheduledSyncState(),
         ], 'layouts/admin');
     }
 
@@ -271,6 +275,106 @@ final class AdminController
             $detail = '（' . $result['releases'] . ' 个版本，' . $result['assets'] . ' 个文件，下载 ' . format_bytes($result['bytes']) . '）';
         }
         flash($type, $result['name'] . '：' . $result['message'] . $detail);
+        redirect($back);
+    }
+
+    public function uploadPackage(int $id): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/projects/' . $id) . '#upload';
+        $contentLength = (int) ($_SERVER['CONTENT_LENGTH'] ?? 0);
+        $postMax = ini_bytes((string) ini_get('post_max_size'));
+        if ($_POST === [] && $_FILES === [] && $contentLength > 0 && $postMax > 0 && $contentLength > $postMax) {
+            flash('error', '上传内容超过服务器 post_max_size 限制（当前 ' . format_bytes($postMax) . '）。');
+            redirect($back);
+        }
+        $this->requireCsrf($back);
+        $project = Database::fetch('SELECT * FROM projects WHERE id = ?', [$id]);
+        if ($project === null) {
+            $this->notFound();
+            return;
+        }
+        if (!filter_var((string) ini_get('file_uploads'), FILTER_VALIDATE_BOOLEAN)) {
+            flash('error', '服务器已禁用文件上传（file_uploads = Off），无法接收更新包。');
+            redirect($back);
+        }
+        $file = $_FILES['package'] ?? null;
+        if (!is_array($file) || !isset($file['error'], $file['tmp_name'], $file['name'])) {
+            flash('error', '请选择要上传的 ZIP 压缩包。');
+            redirect($back);
+        }
+        $error = (int) $file['error'];
+        if ($error !== UPLOAD_ERR_OK) {
+            $messages = [
+                UPLOAD_ERR_INI_SIZE => '上传文件超过 PHP upload_max_filesize 限制（当前 ' . (string) ini_get('upload_max_filesize') . '）。',
+                UPLOAD_ERR_FORM_SIZE => '上传文件超过表单允许的大小。',
+                UPLOAD_ERR_PARTIAL => '文件只上传了一部分，请重新上传。',
+                UPLOAD_ERR_NO_FILE => '请选择要上传的 ZIP 压缩包。',
+                UPLOAD_ERR_NO_TMP_DIR => '服务器缺少临时目录，无法接收上传。',
+                UPLOAD_ERR_CANT_WRITE => '服务器无法写入临时文件，无法接收上传。',
+                UPLOAD_ERR_EXTENSION => '上传被 PHP 扩展中断。',
+            ];
+            flash('error', $messages[$error] ?? ('上传失败（错误码 ' . $error . '）。'));
+            redirect($back);
+        }
+        if (!is_uploaded_file((string) $file['tmp_name'])) {
+            flash('error', '上传文件无效，请重新选择后上传。');
+            redirect($back);
+        }
+        $releaseName = trim((string) ($_POST['name'] ?? ''));
+        $releaseBody = trim((string) ($_POST['notes'] ?? ''));
+        if (mb_strlen($releaseName, 'UTF-8') > 120) {
+            flash('error', '版本名称不能超过 120 个字符。');
+            redirect($back);
+        }
+        if (mb_strlen($releaseBody, 'UTF-8') > 5000) {
+            flash('error', '更新说明不能超过 5000 个字符。');
+            redirect($back);
+        }
+        @set_time_limit(0);
+        try {
+            $result = SyncService::uploadPackage(
+                $id,
+                (string) $file['tmp_name'],
+                (string) $file['name'],
+                trim((string) ($_POST['tag'] ?? '')),
+                $releaseName,
+                $releaseBody,
+                trim((string) ($_POST['sha256'] ?? '')) !== '' ? trim((string) $_POST['sha256']) : null
+            );
+            $notes = [];
+            if ($result['release_created']) {
+                $notes[] = '已新建版本记录';
+            }
+            if ($result['replaced']) {
+                $notes[] = '已替换同名文件';
+            }
+            flash('success', '上传成功：' . $result['filename'] . ' 已保存到版本 ' . $result['tag'] . '。ZIP 结构检查通过，SHA-256：' . $result['sha256'] . ($notes !== [] ? '（' . implode('，', $notes) . '）' : '') . '。');
+        } catch (Throwable $e) {
+            app_log('manual upload failed', ['project_id' => $id, 'error' => $e->getMessage()]);
+            flash('error', '上传失败：' . $e->getMessage());
+        }
+        redirect($back);
+    }
+
+    public function updateSchedule(): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/settings') . '#schedule';
+        $this->requireCsrf($back);
+        $interval = filter_var($_POST['auto_sync_interval'] ?? null, FILTER_VALIDATE_INT);
+        if ($interval === false || $interval < 1 || $interval > 1440) {
+            flash('error', '定时同步间隔需为 1–1440 分钟。');
+            redirect($back);
+        }
+        $enabled = !empty($_POST['auto_sync_enabled']) ? '1' : '0';
+        Settings::setMany([
+            'auto_sync_enabled' => $enabled,
+            'auto_sync_interval' => (string) $interval,
+        ]);
+        flash('success', $enabled === '1'
+            ? '定时同步已开启：每 ' . $interval . ' 分钟检查一次，到期后在有页面访问时自动执行。'
+            : '定时同步已关闭。');
         redirect($back);
     }
 

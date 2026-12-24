@@ -20,6 +20,15 @@ $statusLabels = [
         </div>
     </div>
 <?php endif; ?>
+<?php if (!empty($schedule['enabled'])): ?>
+    <div class="callout callout-info">
+        <?= icon('clock') ?>
+        <div>
+            自动定时同步已开启：每 <?= e((string) $schedule['interval']) ?> 分钟一次，上次定时同步：<?= e($schedule['last_at'] ? format_datetime($schedule['last_at']) . '（' . time_ago($schedule['last_at']) . '）' : '尚未执行') ?>。
+            <a href="<?= e(route_url('/admin/settings')) ?>#schedule">调整定时设置</a>
+        </div>
+    </div>
+<?php endif; ?>
 
 <section class="admin-stats" aria-label="节点统计">
     <div class="admin-stat">

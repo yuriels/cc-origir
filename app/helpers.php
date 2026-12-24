@@ -393,3 +393,38 @@ function safe_filename(string $value, string $fallback = 'asset.bin'): string
     }
     return $value;
 }
+
+/**
+ * 将 php.ini 中的大小写法（如 64M、1G）转换为字节数；0 表示不限制。
+ */
+function ini_bytes(string $value): int
+{
+    $value = trim($value);
+    if ($value === '') {
+        return 0;
+    }
+    $unit = strtolower(substr($value, -1));
+    $number = (float) $value;
+    $multiplier = match ($unit) {
+        'g' => 1024 * 1024 * 1024,
+        'm' => 1024 * 1024,
+        'k' => 1024,
+        default => 1,
+    };
+    return (int) round($number * $multiplier);
+}
+
+/**
+ * 后台上传更新包的实际大小上限：取站点设置与 PHP 上传限制中的最小值。
+ */
+function upload_limit_bytes(): int
+{
+    $limit = max(1, min(2048, (int) setting('max_asset_mb', 256))) * 1024 * 1024;
+    foreach (['upload_max_filesize', 'post_max_size'] as $key) {
+        $ini = ini_bytes((string) ini_get($key));
+        if ($ini > 0 && $ini < $limit) {
+            $limit = $ini;
+        }
+    }
+    return $limit;
+}
