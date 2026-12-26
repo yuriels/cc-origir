@@ -56,6 +56,8 @@ $latestUrl = $baseUrl . '/api/v1/projects/' . rawurlencode($slug) . '/latest';
                         <tbody>
                             <tr><td><span class="method">GET</span></td><td><code>/api/v1/health</code></td><td>节点健康状态、项目与同步统计</td></tr>
                             <tr><td><span class="method">GET</span></td><td><code>/api/v1/projects</code></td><td>全部启用项目及其最新版本摘要</td></tr>
+                            <tr><td><span class="method">GET</span></td><td><code>/api/v1/station</code></td><td>更新站清单：站点信息、公开项目与分类，供其他 ORIGIR · CC 站点作为更新源接入</td></tr>
+                            <tr><td><span class="method">GET</span></td><td><code>/api/v1/station/projects/{slug}</code></td><td>更新站项目详情：分类、版本与安装包下载地址</td></tr>
                             <tr><td><span class="method">GET</span></td><td><code>/api/v1/projects/{slug}</code></td><td>单个项目详情（含最近 20 个版本）</td></tr>
                             <tr><td><span class="method">GET</span></td><td><code>/api/v1/projects/{slug}/latest</code></td><td>最新正式版或最新版本（项目可开启预发布）</td></tr>
                             <tr><td><span class="method">GET</span></td><td><code>/api/v1/projects/{slug}/releases</code></td><td>版本列表，支持 <code>?limit=1..50</code>（默认 20）</td></tr>
@@ -134,6 +136,7 @@ $latestUrl = $baseUrl . '/api/v1/projects/' . rawurlencode($slug) . '/latest';
                     <div><code>version</code><span>去掉前缀 v 后的语义化版本号，便于版本比较</span></div>
                     <div><code>prerelease</code><span>是否预发布；项目未开启预发布时，latest 只返回正式版</span></div>
                     <div><code>source: true</code><span>该资产是同步时回退镜像的 GitHub 源码 zipball（release 无附件时）</span></div>
+                    <div><code>category</code><span>安装包所属分类（<code>name</code> / <code>slug</code>），未分类时为 <code>null</code></span></div>
                 </div>
             </section>
 

@@ -154,6 +154,20 @@ final class ApiController
         json_response($out, 200, self::CACHE_HEADER);
     }
 
+    public function stationIndex(): void
+    {
+        json_ok(SyncService::stationIndex(), 200, self::CACHE_HEADER);
+    }
+
+    public function stationProject(string $slug): void
+    {
+        $project = SyncService::findEnabledProjectBySlug($slug);
+        if ($project === null) {
+            json_error('项目不存在或未启用。', 404);
+        }
+        json_ok(SyncService::stationProjectDetail($project), 200, self::CACHE_HEADER);
+    }
+
     public function options(): void
     {
         http_response_code(204);
@@ -169,6 +183,10 @@ final class ApiController
      */
     private function projectPayload(array $project): array
     {
+        $categories = [];
+        foreach (SyncService::categoriesFor((int) $project['id']) as $category) {
+            $categories[] = ['name' => (string) $category['name'], 'slug' => (string) $category['slug']];
+        }
         return [
             'slug' => (string) $project['slug'],
             'name' => (string) $project['name'],
@@ -177,6 +195,7 @@ final class ApiController
             'homepage' => (string) $project['homepage'],
             'url' => route_url('/p/' . rawurlencode((string) $project['slug'])),
             'api_url' => api_url('/api/v1/projects/' . rawurlencode((string) $project['slug'])),
+            'categories' => $categories,
         ];
     }
 
@@ -202,6 +221,11 @@ final class ApiController
                 'github_url' => (string) $asset['github_url'],
                 'source' => (bool) $asset['is_source'],
                 'verified' => (bool) $asset['verified'],
+                'category_id' => !empty($asset['category_id']) ? (int) $asset['category_id'] : null,
+                'category' => !empty($asset['category_name']) ? [
+                    'name' => (string) $asset['category_name'],
+                    'slug' => (string) ($asset['category_slug'] ?? ''),
+                ] : null,
             ];
         }
         return [
@@ -250,6 +274,11 @@ final class ApiController
                 'updated_at' => $asset['synced_at'],
                 'mirror_verified' => (bool) $asset['verified'],
                 'github_url' => (string) $asset['github_url'],
+                'category_id' => !empty($asset['category_id']) ? (int) $asset['category_id'] : null,
+                'category' => !empty($asset['category_name']) ? [
+                    'name' => (string) $asset['category_name'],
+                    'slug' => (string) ($asset['category_slug'] ?? ''),
+                ] : null,
             ];
         }
         return [

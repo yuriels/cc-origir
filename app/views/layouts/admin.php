@@ -9,13 +9,17 @@ $jsConfig = [
 ];
 $navItems = [
     ['key' => 'dashboard', 'label' => '发布控制台', 'href' => route_url('/admin'), 'icon' => 'activity'],
+    ['key' => 'sources', 'label' => '更新源', 'href' => route_url('/admin/sources'), 'icon' => 'link'],
     ['key' => 'logs', 'label' => '同步日志', 'href' => route_url('/admin/logs'), 'icon' => 'list'],
     ['key' => 'settings', 'label' => '系统设置', 'href' => route_url('/admin/settings'), 'icon' => 'settings'],
+    ['key' => 'system', 'label' => '系统更新', 'href' => route_url('/admin/system'), 'icon' => 'refresh'],
 ];
 $topbarTitles = [
-    'dashboard' => ['发布控制台', '同步 GitHub Releases，记录文件大小与 SHA-256，并提供镜像下载。'],
+    'dashboard' => ['发布控制台', '同步 GitHub Releases 与更新源，记录文件大小与 SHA-256，并提供镜像下载。'],
+    'sources' => ['更新源', '添加其他 ORIGIR · CC 更新站作为上游，导入并同步其项目与安装包。'],
     'logs' => ['同步日志', '查看全部同步、校验与错误记录。'],
-    'settings' => ['系统设置', '站点地址、GitHub Token、同步参数与管理员密码。'],
+    'settings' => ['系统设置', '站点地址、GitHub Token、同步参数、定时同步与管理员密码。'],
+    'system' => ['系统更新', '检查 cc-origir 新版本并进行在线更新，保留 config/ 与 storage/。'],
 ];
 $topbar = $topbarTitles[$activeNav] ?? $topbarTitles['dashboard'];
 ?>

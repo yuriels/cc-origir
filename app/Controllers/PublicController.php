@@ -48,6 +48,34 @@ final class PublicController
         ], 'layouts/public');
     }
 
+    public function station(): void
+    {
+        $projects = SyncService::projectsWithLatest(true);
+        $items = [];
+        $allCategories = [];
+        foreach ($projects as $project) {
+            $latest = $project['latest'] ?? null;
+            $assets = is_array($latest) ? SyncService::assetsForRelease((int) $latest['id'], true) : [];
+            $categories = SyncService::categoriesFor((int) $project['id']);
+            foreach ($categories as $category) {
+                $allCategories[(string) $category['slug']] = (string) $category['name'];
+            }
+            $items[] = [
+                'project' => $project,
+                'latest' => $latest,
+                'assets' => $assets,
+                'categories' => $categories,
+            ];
+        }
+        render('public/station', [
+            'pageTitle' => '更新站 · ' . setting('site_name', CC_NAME),
+            'metaDescription' => '按项目与安装包分类查看并下载最新版本，提供 .sha256 校验文件。',
+            'activeNav' => 'station',
+            'items' => $items,
+            'allCategories' => $allCategories,
+        ], 'layouts/public');
+    }
+
     public function docs(): void
     {
         $projects = SyncService::projectsWithLatest(true);

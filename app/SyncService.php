@@ -27,6 +27,398 @@ final class SyncService
     }
 
     /**
+     * 同步某个更新源下全部已启用的上游项目。
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function syncSource(int $sourceId): array
+    {
+        $source = Database::fetch('SELECT * FROM update_sources WHERE id = ?', [$sourceId]);
+        if ($source === null) {
+            throw new RuntimeException('更新源不存在。');
+        }
+        $projects = Database::fetchAll(
+            "SELECT * FROM projects WHERE source_type = 'station' AND source_id = ? AND enabled = 1 ORDER BY id ASC",
+            [$sourceId]
+        );
+        $results = [];
+        foreach ($projects as $project) {
+            $results[] = self::syncProject((int) $project['id']);
+        }
+        if ($projects === []) {
+            $now = date('Y-m-d H:i:s');
+            Database::run(
+                "UPDATE update_sources SET last_synced_at = ?, last_sync_status = 'ok', last_sync_error = NULL, updated_at = ? WHERE id = ?",
+                [$now, $now, $sourceId]
+            );
+        }
+        return $results;
+    }
+
+    /**
+     * 从上游更新站同步单个项目。
+     *
+     * @param array<string, mixed> $project
+     * @param array<string, mixed> $summary
+     * @return array<string, mixed>
+     */
+    private static function syncStationProject(array $project, array $summary, float $started): array
+    {
+        $projectId = (int) $project['id'];
+        $sourceId = (int) ($project['source_id'] ?? 0);
+        $upstreamSlug = trim((string) ($project['upstream_slug'] ?? ''));
+        $now = static fn (): string => date('Y-m-d H:i:s');
+        try {
+            $source = Database::fetch('SELECT * FROM update_sources WHERE id = ?', [$sourceId]);
+            if ($source === null) {
+                throw new RuntimeException('关联的更新源不存在。');
+            }
+            if (empty($source['enabled'])) {
+                throw new RuntimeException('关联的更新源已停用。');
+            }
+            if ($upstreamSlug === '') {
+                throw new RuntimeException('项目未设置上游项目标识。');
+            }
+            $base = rtrim((string) $source['base_url'], '/');
+            $response = StationClient::getJson($base . '/api/v1/station/projects/' . rawurlencode($upstreamSlug));
+            if (empty($response['ok']) || !is_array($response['data'] ?? null)) {
+                throw new RuntimeException('更新站返回的数据格式不正确。');
+            }
+            $data = $response['data'];
+            $upstreamCategories = is_array($data['categories'] ?? null) ? $data['categories'] : [];
+            $catMap = self::importCategories($projectId, $upstreamCategories);
+            $limit = max(1, min(30, (int) setting('sync_release_limit', 10)));
+            $maxBytes = max(1, min(2048, (int) setting('max_asset_mb', 256))) * 1024 * 1024;
+            $includePre = !empty($project['include_prerelease']);
+            $slug = (string) $project['slug'];
+            $releases = [];
+            foreach ((array) ($data['releases'] ?? []) as $release) {
+                if (!is_array($release) || trim((string) ($release['tag'] ?? '')) === '') {
+                    continue;
+                }
+                if (!$includePre && !empty($release['prerelease'])) {
+                    continue;
+                }
+                $releases[] = $release;
+            }
+            $releases = array_slice($releases, 0, $limit);
+            $errors = [];
+            $releaseCount = 0;
+            $assetCount = 0;
+            $downloadedBytes = 0;
+
+            foreach ($releases as $release) {
+                $tag = trim((string) $release['tag']);
+                $releaseId = self::upsertRelease($projectId, [
+                    'tag_name' => $tag,
+                    'name' => (string) ($release['name'] ?? $tag),
+                    'body' => (string) ($release['body'] ?? ''),
+                    'html_url' => '',
+                    'target_commitish' => '',
+                    'prerelease' => !empty($release['prerelease']),
+                    'draft' => false,
+                    'published_at' => is_string($release['published_at'] ?? null) ? $release['published_at'] : $now(),
+                    'zipball_url' => '',
+                ], $tag, $now());
+                $releaseCount++;
+                $tagDir = safe_segment($tag, 'release');
+                $usedNames = [];
+                $upstreamAssets = is_array($release['assets'] ?? null) ? $release['assets'] : [];
+                foreach ($upstreamAssets as $asset) {
+                    if (!is_array($asset)) {
+                        continue;
+                    }
+                    $origName = (string) ($asset['name'] ?? $asset['filename'] ?? 'asset.bin');
+                    $existing = null;
+                    try {
+                        $filename = safe_filename($origName, 'asset.bin');
+                        $filename = self::dedupeName($filename, $usedNames);
+                        $usedNames[$filename] = true;
+                        $url = (string) ($asset['download_url'] ?? '');
+                        if ($url === '') {
+                            throw new RuntimeException('缺少下载地址');
+                        }
+                        $upSize = (int) ($asset['size'] ?? 0);
+                        $upSha = strtolower(trim((string) ($asset['sha256'] ?? '')));
+                        if ($upSha !== '' && !preg_match('/^[0-9a-f]{64}$/', $upSha)) {
+                            throw new RuntimeException('上游 SHA-256 格式无效');
+                        }
+                        $categoryId = null;
+                        $upCat = $asset['category'] ?? null;
+                        if (is_array($upCat)) {
+                            if (isset($upCat['id']) && isset($catMap['id:' . (int) $upCat['id']])) {
+                                $categoryId = $catMap['id:' . (int) $upCat['id']];
+                            } elseif (isset($upCat['slug']) && isset($catMap['slug:' . $upCat['slug']])) {
+                                $categoryId = $catMap['slug:' . $upCat['slug']];
+                            }
+                        }
+                        $localPath = 'mirrors/' . $slug . '/' . $tagDir . '/' . $filename;
+                        $fullPath = STORAGE_PATH . '/' . $localPath;
+                        $existing = Database::fetch('SELECT * FROM assets WHERE release_id = ? AND filename = ?', [$releaseId, $filename]);
+                        $sha = '';
+                        $size = 0;
+                        $download = true;
+                        if ($existing !== null && (int) $existing['verified'] === 1
+                            && (string) $existing['github_url'] === $url
+                            && (string) $existing['local_path'] === $localPath
+                            && is_file($fullPath)
+                        ) {
+                            $fileSize = (int) filesize($fullPath);
+                            $sizeOk = $upSize <= 0 || $fileSize === $upSize;
+                            $shaOk = $upSha === '' || hash_equals($upSha, (string) $existing['sha256']);
+                            if ($sizeOk && $shaOk) {
+                                $download = false;
+                                $sha = (string) $existing['sha256'];
+                                $size = $fileSize;
+                            }
+                        }
+                        if ($download) {
+                            if ($upSha === '') {
+                                throw new RuntimeException('更新站未提供 SHA-256，无法校验文件');
+                            }
+                            Filesystem::ensureDir(dirname($fullPath));
+                            $tmp = STORAGE_PATH . '/tmp/asset-' . bin2hex(random_bytes(6)) . '.part';
+                            try {
+                                $dl = StationClient::download($url, $tmp, $maxBytes);
+                                if ($upSize > 0 && $dl['size'] !== $upSize) {
+                                    throw new RuntimeException('文件大小与更新站记录不一致（' . $dl['size'] . ' ≠ ' . $upSize . '）');
+                                }
+                                if (!hash_equals($upSha, $dl['sha256'])) {
+                                    throw new RuntimeException('SHA-256 与更新站记录不一致');
+                                }
+                                if (!@rename($tmp, $fullPath)) {
+                                    if (!@copy($tmp, $fullPath)) {
+                                        throw new RuntimeException('无法保存镜像文件');
+                                    }
+                                    @unlink($tmp);
+                                }
+                                $sha = $dl['sha256'];
+                                $size = $dl['size'];
+                                $downloadedBytes += $size;
+                            } finally {
+                                if (is_file($tmp)) {
+                                    @unlink($tmp);
+                                }
+                            }
+                        }
+                        $contentType = trim((string) ($asset['content_type'] ?? ''));
+                        self::upsertAsset($releaseId, [
+                            'filename' => $filename,
+                            'content_type' => $contentType !== '' ? $contentType : 'application/octet-stream',
+                            'size' => $size,
+                            'sha256' => $sha,
+                            'github_url' => $url,
+                            'local_path' => $localPath,
+                            'is_source' => !empty($asset['source']) ? 1 : 0,
+                            'verified' => 1,
+                            'verified_at' => $now(),
+                            'synced_at' => $now(),
+                            'category_id' => $categoryId,
+                        ]);
+                        $assetCount++;
+                    } catch (Throwable $e) {
+                        if (is_array($existing)) {
+                            Database::run('UPDATE assets SET verified = 0, verified_at = ? WHERE id = ?', [$now(), $existing['id']]);
+                        }
+                        $errors[] = $origName . '：' . $e->getMessage();
+                        app_log('station asset sync failed', ['project' => $slug, 'tag' => $tag, 'asset' => $origName, 'error' => $e->getMessage()]);
+                    }
+                }
+            }
+
+            $status = $errors === [] ? 'ok' : 'partial';
+            $message = $errors === []
+                ? '同步完成：' . $releaseCount . ' 个版本，' . $assetCount . ' 个文件'
+                : '部分资产未能镜像：' . implode('；', array_slice($errors, 0, 3));
+            $nowStr = $now();
+            Database::run(
+                'UPDATE projects SET last_synced_at = ?, last_sync_status = ?, last_sync_error = ? WHERE id = ?',
+                [$nowStr, $status, $errors === [] ? null : $message, $projectId]
+            );
+            Database::run(
+                'UPDATE update_sources SET last_synced_at = ?, last_sync_status = ?, last_sync_error = ?, updated_at = ? WHERE id = ?',
+                [$nowStr, $status, $errors === [] ? null : $message, $nowStr, $sourceId]
+            );
+            self::log($projectId, $status, $message, $releaseCount, $assetCount, $downloadedBytes, $started);
+            self::pruneLogs();
+            $summary['status'] = $status;
+            $summary['message'] = $message;
+            $summary['releases'] = $releaseCount;
+            $summary['assets'] = $assetCount;
+            $summary['bytes'] = $downloadedBytes;
+            return $summary;
+        } catch (Throwable $e) {
+            app_log('station project sync failed', ['project' => $project['slug'], 'error' => $e->getMessage()]);
+            $nowStr = $now();
+            Database::run(
+                'UPDATE projects SET last_synced_at = ?, last_sync_status = ?, last_sync_error = ? WHERE id = ?',
+                [$nowStr, 'error', $e->getMessage(), $projectId]
+            );
+            if ($sourceId > 0) {
+                Database::run(
+                    "UPDATE update_sources SET last_synced_at = ?, last_sync_status = 'error', last_sync_error = ?, updated_at = ? WHERE id = ?",
+                    [$nowStr, $e->getMessage(), $nowStr, $sourceId]
+                );
+            }
+            self::log($projectId, 'error', $e->getMessage(), 0, 0, 0, $started);
+            $summary['status'] = 'error';
+            $summary['message'] = $e->getMessage();
+            return $summary;
+        }
+    }
+
+    /**
+     * @param array<int, mixed> $upstreamCategories
+     * @return array<string, int>
+     */
+    private static function importCategories(int $projectId, array $upstreamCategories): array
+    {
+        $map = [];
+        foreach ($upstreamCategories as $cat) {
+            if (!is_array($cat)) {
+                continue;
+            }
+            $name = trim((string) ($cat['name'] ?? ''));
+            if ($name === '') {
+                continue;
+            }
+            $slug = trim((string) ($cat['slug'] ?? ''));
+            $local = null;
+            if ($slug !== '') {
+                $local = Database::fetch('SELECT * FROM categories WHERE project_id = ? AND slug = ?', [$projectId, $slug]);
+            }
+            if ($local === null) {
+                $local = Database::fetch('SELECT * FROM categories WHERE project_id = ? AND name = ?', [$projectId, $name]);
+            }
+            if ($local === null) {
+                try {
+                    $local = self::addCategory($projectId, $name, $slug);
+                } catch (Throwable $e) {
+                    $local = Database::fetch('SELECT * FROM categories WHERE project_id = ? AND name = ?', [$projectId, $name]);
+                }
+            }
+            if ($local === null) {
+                continue;
+            }
+            if (isset($cat['id'])) {
+                $map['id:' . (int) $cat['id']] = (int) $local['id'];
+            }
+            if ($slug !== '') {
+                $map['slug:' . $slug] = (int) $local['id'];
+            }
+            $map['slug:' . (string) $local['slug']] = (int) $local['id'];
+        }
+        return $map;
+    }
+
+    /**
+     * 更新站清单（供其他 ORIGIR · CC 实例作为上游更新源发现项目）。
+     *
+     * @return array<string, mixed>
+     */
+    public static function stationIndex(): array
+    {
+        $projects = self::projectsWithLatest(true);
+        $items = [];
+        foreach ($projects as $project) {
+            $latest = $project['latest'] ?? null;
+            $categories = [];
+            foreach (self::categoriesFor((int) $project['id']) as $cat) {
+                $categories[] = ['name' => (string) $cat['name'], 'slug' => (string) $cat['slug']];
+            }
+            $items[] = [
+                'slug' => (string) $project['slug'],
+                'name' => (string) $project['name'],
+                'description' => (string) $project['description'],
+                'homepage' => (string) $project['homepage'],
+                'repo' => (string) $project['repo_full'],
+                'source_type' => (string) ($project['source_type'] ?? 'github'),
+                'release_count' => (int) $project['release_count'],
+                'asset_count' => (int) $project['asset_count'],
+                'asset_bytes' => (int) $project['asset_bytes'],
+                'latest_tag' => is_array($latest) ? (string) $latest['tag'] : null,
+                'latest_published_at' => is_array($latest) ? $latest['published_at'] : null,
+                'updated_at' => is_array($latest) ? (string) $latest['synced_at'] : null,
+                'url' => route_url('/p/' . rawurlencode((string) $project['slug'])),
+                'station_url' => api_url('/api/v1/station/projects/' . rawurlencode((string) $project['slug'])),
+                'categories' => $categories,
+            ];
+        }
+        return [
+            'station' => [
+                'name' => (string) setting('site_name', CC_NAME),
+                'version' => CC_VERSION,
+                'base_url' => base_url(),
+                'generated_at' => date('c'),
+            ],
+            'projects' => $items,
+        ];
+    }
+
+    /**
+     * 更新站项目详情（含分类、版本与可下载资产）。
+     *
+     * @param array<string, mixed> $project
+     * @return array<string, mixed>
+     */
+    public static function stationProjectDetail(array $project): array
+    {
+        $categories = [];
+        foreach (self::categoriesFor((int) $project['id']) as $cat) {
+            $categories[] = ['id' => (int) $cat['id'], 'name' => (string) $cat['name'], 'slug' => (string) $cat['slug']];
+        }
+        $slug = (string) $project['slug'];
+        $releases = [];
+        foreach (self::releasesFor((int) $project['id'], 30, true) as $release) {
+            $assets = [];
+            foreach (self::assetsForRelease((int) $release['id'], true) as $asset) {
+                $filename = (string) $asset['filename'];
+                $downloadUrl = api_url('/download/' . rawurlencode($slug) . '/' . rawurlencode((string) $release['tag']) . '/' . rawurlencode($filename));
+                $category = null;
+                if (!empty($asset['category_id']) && !empty($asset['category_name'])) {
+                    $category = [
+                        'id' => (int) $asset['category_id'],
+                        'name' => (string) $asset['category_name'],
+                        'slug' => (string) ($asset['category_slug'] ?? ''),
+                    ];
+                }
+                $assets[] = [
+                    'name' => $filename,
+                    'size' => (int) $asset['size'],
+                    'sha256' => (string) $asset['sha256'],
+                    'content_type' => (string) $asset['content_type'],
+                    'download_url' => $downloadUrl,
+                    'checksum_url' => $downloadUrl . '.sha256',
+                    'source' => (bool) $asset['is_source'],
+                    'category' => $category,
+                ];
+            }
+            $releases[] = [
+                'id' => (int) $release['id'],
+                'tag' => (string) $release['tag'],
+                'name' => (string) $release['name'],
+                'body' => (string) $release['body'],
+                'prerelease' => (bool) $release['prerelease'],
+                'published_at' => $release['published_at'],
+                'synced_at' => (string) $release['synced_at'],
+                'assets' => $assets,
+            ];
+        }
+        return [
+            'project' => [
+                'slug' => $slug,
+                'name' => (string) $project['name'],
+                'description' => (string) $project['description'],
+                'homepage' => (string) $project['homepage'],
+                'repo' => (string) $project['repo_full'],
+                'url' => route_url('/p/' . rawurlencode($slug)),
+            ],
+            'categories' => $categories,
+            'releases' => $releases,
+        ];
+    }
+
+    /**
      * 手动上传更新包：检查 ZIP 结构、大小与 SHA-256 后保存为指定版本的镜像资产。
      *
      * @return array{tag:string, filename:string, size:int, sha256:string, release_created:bool, replaced:bool}
@@ -38,7 +430,8 @@ final class SyncService
         string $tagInput,
         string $releaseName = '',
         string $releaseBody = '',
-        ?string $expectedSha256 = null
+        ?string $expectedSha256 = null,
+        ?int $categoryId = null
     ): array {
         $project = Database::fetch('SELECT * FROM projects WHERE id = ?', [$projectId]);
         if ($project === null) {
@@ -46,7 +439,7 @@ final class SyncService
         }
         $started = microtime(true);
         try {
-            $result = self::performUpload($project, $tmpPath, $originalName, $tagInput, $releaseName, $releaseBody, $expectedSha256);
+            $result = self::performUpload($project, $tmpPath, $originalName, $tagInput, $releaseName, $releaseBody, $expectedSha256, $categoryId);
             $message = '手动上传：' . $result['filename'] . ' → ' . $result['tag'] . '（ZIP 结构检查通过，已记录 SHA-256）';
             self::log($projectId, 'ok', $message, $result['release_created'] ? 1 : 0, 1, $result['size'], $started);
             return $result;
@@ -67,7 +460,8 @@ final class SyncService
         string $tagInput,
         string $releaseName,
         string $releaseBody,
-        ?string $expectedSha256
+        ?string $expectedSha256,
+        ?int $categoryId = null
     ): array {
         $tag = trim($tagInput);
         if (!preg_match('~^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$~', $tag)) {
@@ -127,6 +521,15 @@ final class SyncService
         }
 
         $slug = (string) $project['slug'];
+        if ($categoryId !== null && $categoryId > 0) {
+            $cat = Database::fetch('SELECT id FROM categories WHERE id = ? AND project_id = ?', [$categoryId, (int) $project['id']]);
+            if ($cat === null) {
+                throw new RuntimeException('所选分类不属于该项目。');
+            }
+            $categoryId = (int) $cat['id'];
+        } else {
+            $categoryId = null;
+        }
         $tagDir = safe_segment($tag, 'release');
         $localPath = 'mirrors/' . $slug . '/' . $tagDir . '/' . $filename;
         $fullPath = STORAGE_PATH . '/' . $localPath;
@@ -184,6 +587,7 @@ final class SyncService
             'verified' => 1,
             'verified_at' => $now,
             'synced_at' => $now,
+            'category_id' => $categoryId,
         ]);
 
         return [
@@ -330,6 +734,9 @@ final class SyncService
             'assets' => 0,
             'bytes' => 0,
         ];
+        if (($project['source_type'] ?? 'github') === 'station') {
+            return self::syncStationProject($project, $summary, $started);
+        }
 
         try {
             $fetched = GitHubClient::fetchReleases(
@@ -697,12 +1104,111 @@ final class SyncService
      */
     public static function assetsForRelease(int $releaseId, bool $verifiedOnly = true): array
     {
-        $sql = 'SELECT * FROM assets WHERE release_id = ?';
+        $sql = 'SELECT a.*, c.name AS category_name, c.slug AS category_slug
+                FROM assets a LEFT JOIN categories c ON c.id = a.category_id
+                WHERE a.release_id = ?';
         if ($verifiedOnly) {
-            $sql .= ' AND verified = 1';
+            $sql .= ' AND a.verified = 1';
         }
-        $sql .= ' ORDER BY is_source ASC, filename ASC';
+        $sql .= ' ORDER BY a.is_source ASC, a.filename ASC';
         return Database::fetchAll($sql, [$releaseId]);
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    public static function categoriesFor(int $projectId): array
+    {
+        return Database::fetchAll('SELECT * FROM categories WHERE project_id = ? ORDER BY sort_order ASC, id ASC', [$projectId]);
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $categories
+     * @return array<int, array<string, mixed>>|null
+     */
+    public static function categoryInList(array $categories, ?int $categoryId): ?array
+    {
+        if ($categoryId === null || $categoryId <= 0) {
+            return null;
+        }
+        foreach ($categories as $category) {
+            if ((int) $category['id'] === $categoryId) {
+                return $category;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public static function addCategory(int $projectId, string $name, string $slugInput = ''): array
+    {
+        $name = trim($name);
+        if ($name === '' || mb_strlen($name, 'UTF-8') > 40) {
+            throw new RuntimeException('分类名称需为 1–40 个字符。');
+        }
+        $existing = Database::fetch('SELECT id FROM categories WHERE project_id = ? AND name = ?', [$projectId, $name]);
+        if ($existing !== null) {
+            throw new RuntimeException('该分类名称已存在。');
+        }
+        $base = $slugInput !== '' ? slugify($slugInput, '') : slugify($name, '');
+        if ($base === '') {
+            $base = 'category';
+        }
+        $slug = $base;
+        for ($i = 2; $i < 100; $i++) {
+            $taken = Database::fetch('SELECT id FROM categories WHERE project_id = ? AND slug = ?', [$projectId, $slug]);
+            if ($taken === null) {
+                break;
+            }
+            $slug = $base . '-' . $i;
+        }
+        $sort = (int) Database::value('SELECT COALESCE(MAX(sort_order), 0) FROM categories WHERE project_id = ?', [$projectId]) + 1;
+        $id = Database::insert('categories', [
+            'project_id' => $projectId,
+            'name' => $name,
+            'slug' => $slug,
+            'sort_order' => $sort,
+            'created_at' => date('Y-m-d H:i:s'),
+        ]);
+        $row = Database::fetch('SELECT * FROM categories WHERE id = ?', [$id]);
+        return $row ?? ['id' => $id, 'project_id' => $projectId, 'name' => $name, 'slug' => $slug, 'sort_order' => $sort];
+    }
+
+    public static function deleteCategory(int $projectId, int $categoryId): bool
+    {
+        $row = Database::fetch('SELECT id FROM categories WHERE id = ? AND project_id = ?', [$categoryId, $projectId]);
+        if ($row === null) {
+            return false;
+        }
+        Database::run(
+            'UPDATE assets SET category_id = NULL WHERE category_id = ? AND release_id IN (SELECT id FROM releases WHERE project_id = ?)',
+            [$categoryId, $projectId]
+        );
+        Database::run('DELETE FROM categories WHERE id = ? AND project_id = ?', [$categoryId, $projectId]);
+        return true;
+    }
+
+    public static function setAssetCategory(int $projectId, int $assetId, ?int $categoryId): bool
+    {
+        $asset = Database::fetch(
+            'SELECT a.id FROM assets a JOIN releases r ON r.id = a.release_id WHERE a.id = ? AND r.project_id = ?',
+            [$assetId, $projectId]
+        );
+        if ($asset === null) {
+            return false;
+        }
+        if ($categoryId !== null && $categoryId > 0) {
+            $cat = Database::fetch('SELECT id FROM categories WHERE id = ? AND project_id = ?', [$categoryId, $projectId]);
+            if ($cat === null) {
+                throw new RuntimeException('所选分类不属于该项目。');
+            }
+        } else {
+            $categoryId = null;
+        }
+        Database::run('UPDATE assets SET category_id = ? WHERE id = ?', [$categoryId, $assetId]);
+        return true;
     }
 
     public static function findEnabledProjectBySlug(string $slug): ?array
@@ -846,23 +1352,32 @@ final class SyncService
 
     private static function upsertAsset(int $releaseId, array $data): void
     {
+        $columns = ['release_id', 'filename', 'content_type', 'size', 'sha256', 'github_url', 'local_path', 'is_source', 'verified', 'verified_at', 'synced_at'];
+        $params = [
+            $releaseId, $data['filename'], $data['content_type'], $data['size'], $data['sha256'], $data['github_url'],
+            $data['local_path'], $data['is_source'], $data['verified'], $data['verified_at'], $data['synced_at'],
+        ];
+        $updates = [
+            'content_type = excluded.content_type',
+            'size = excluded.size',
+            'sha256 = excluded.sha256',
+            'github_url = excluded.github_url',
+            'local_path = excluded.local_path',
+            'is_source = excluded.is_source',
+            'verified = excluded.verified',
+            'verified_at = excluded.verified_at',
+            'synced_at = excluded.synced_at',
+        ];
+        if (array_key_exists('category_id', $data)) {
+            $columns[] = 'category_id';
+            $params[] = $data['category_id'];
+            $updates[] = 'category_id = excluded.category_id';
+        }
+        $placeholders = implode(', ', array_fill(0, count($columns), '?'));
         Database::run(
-            'INSERT INTO assets (release_id, filename, content_type, size, sha256, github_url, local_path, is_source, verified, verified_at, synced_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(release_id, filename) DO UPDATE SET
-                content_type = excluded.content_type,
-                size = excluded.size,
-                sha256 = excluded.sha256,
-                github_url = excluded.github_url,
-                local_path = excluded.local_path,
-                is_source = excluded.is_source,
-                verified = excluded.verified,
-                verified_at = excluded.verified_at,
-                synced_at = excluded.synced_at',
-            [
-                $releaseId, $data['filename'], $data['content_type'], $data['size'], $data['sha256'], $data['github_url'],
-                $data['local_path'], $data['is_source'], $data['verified'], $data['verified_at'], $data['synced_at'],
-            ]
+            'INSERT INTO assets (' . implode(', ', $columns) . ') VALUES (' . $placeholders . ')
+             ON CONFLICT(release_id, filename) DO UPDATE SET ' . implode(', ', $updates),
+            $params
         );
     }
 

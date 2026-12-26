@@ -256,4 +256,102 @@
             closeAdminNav();
         }
     });
+
+    /* Drag-and-drop upload zone --------------------------------------------- */
+    Array.prototype.forEach.call(document.querySelectorAll('[data-dropzone]'), function (zone) {
+        var input = zone.querySelector('[data-dropzone-input]');
+        var nameEl = zone.querySelector('[data-dropzone-name]');
+        if (!input) {
+            return;
+        }
+        var setName = function () {
+            if (!nameEl) {
+                return;
+            }
+            if (input.files && input.files.length) {
+                var file = input.files[0];
+                nameEl.textContent = file.name + ' · ' + Math.max(1, Math.round(file.size / 1024)) + ' KB';
+                zone.classList.add('has-file');
+            } else {
+                nameEl.textContent = '尚未选择文件';
+                zone.classList.remove('has-file');
+            }
+        };
+        var acceptFile = function (file) {
+            if (!file) {
+                return;
+            }
+            if (!/\.zip$/i.test(file.name)) {
+                showToast('仅支持上传 .zip 压缩包', true);
+                return;
+            }
+            var transfer = new DataTransfer();
+            transfer.items.add(file);
+            input.files = transfer.files;
+            setName();
+        };
+        zone.addEventListener('click', function (event) {
+            if (event.target === input) {
+                return;
+            }
+            input.click();
+        });
+        input.addEventListener('change', setName);
+        ['dragenter', 'dragover'].forEach(function (type) {
+            zone.addEventListener(type, function (event) {
+                event.preventDefault();
+                event.stopPropagation();
+                zone.classList.add('is-dragover');
+            });
+        });
+        ['dragleave', 'drop'].forEach(function (type) {
+            zone.addEventListener(type, function (event) {
+                event.preventDefault();
+                event.stopPropagation();
+                zone.classList.remove('is-dragover');
+            });
+        });
+        zone.addEventListener('drop', function (event) {
+            var files = event.dataTransfer && event.dataTransfer.files;
+            if (files && files.length) {
+                acceptFile(files[0]);
+            }
+        });
+        setName();
+    });
+
+    /* Update station category filter --------------------------------------- */
+    var filterButtons = Array.prototype.slice.call(document.querySelectorAll('[data-station-filter]'));
+    if (filterButtons.length) {
+        var stationProjects = Array.prototype.slice.call(document.querySelectorAll('[data-station-project]'));
+        var stationEmpty = document.querySelector('[data-station-empty]');
+        filterButtons.forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var target = btn.getAttribute('data-station-filter') || 'all';
+                filterButtons.forEach(function (other) {
+                    other.classList.toggle('is-active', other === btn);
+                });
+                var visibleProjects = 0;
+                stationProjects.forEach(function (projectEl) {
+                    var packages = Array.prototype.slice.call(projectEl.querySelectorAll('[data-package-category]'));
+                    var visiblePackages = 0;
+                    packages.forEach(function (pkg) {
+                        var match = target === 'all' || pkg.getAttribute('data-package-category') === target;
+                        pkg.hidden = !match;
+                        if (match) {
+                            visiblePackages++;
+                        }
+                    });
+                    var show = target === 'all' || visiblePackages > 0;
+                    projectEl.hidden = !show;
+                    if (show) {
+                        visibleProjects++;
+                    }
+                });
+                if (stationEmpty) {
+                    stationEmpty.hidden = visibleProjects !== 0;
+                }
+            });
+        });
+    }
 })();

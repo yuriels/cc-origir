@@ -118,6 +118,10 @@ final class Application
             (new PublicController())->docs();
             return;
         }
+        if ($path === '/station' && $method === 'GET') {
+            (new PublicController())->station();
+            return;
+        }
         if (preg_match('~^/p/([^/]+)$~', $path, $m) && $method === 'GET') {
             (new PublicController())->project(rawurldecode($m[1]));
             return;
@@ -177,6 +181,54 @@ final class Application
             (new AdminController())->updateSchedule();
             return;
         }
+        if ($path === '/admin/sources' && $method === 'GET') {
+            (new AdminController())->sources();
+            return;
+        }
+        if ($path === '/admin/sources/create' && $method === 'POST') {
+            (new AdminController())->createSource();
+            return;
+        }
+        if (preg_match('~^/admin/sources/(\d+)$~', $path, $m) && $method === 'GET') {
+            (new AdminController())->source((int) $m[1]);
+            return;
+        }
+        if (preg_match('~^/admin/sources/(\d+)/import$~', $path, $m) && $method === 'POST') {
+            (new AdminController())->importSourceProject((int) $m[1]);
+            return;
+        }
+        if (preg_match('~^/admin/sources/(\d+)/sync$~', $path, $m) && $method === 'POST') {
+            (new AdminController())->syncSource((int) $m[1]);
+            return;
+        }
+        if (preg_match('~^/admin/sources/(\d+)/delete$~', $path, $m) && $method === 'POST') {
+            (new AdminController())->deleteSource((int) $m[1]);
+            return;
+        }
+        if ($path === '/admin/system' && $method === 'GET') {
+            (new AdminController())->system();
+            return;
+        }
+        if ($path === '/admin/system/check' && $method === 'POST') {
+            (new AdminController())->checkSystem();
+            return;
+        }
+        if ($path === '/admin/system/update' && $method === 'POST') {
+            (new AdminController())->applySystemUpdate();
+            return;
+        }
+        if (preg_match('~^/admin/projects/(\d+)/categories/create$~', $path, $m) && $method === 'POST') {
+            (new AdminController())->createCategory((int) $m[1]);
+            return;
+        }
+        if (preg_match('~^/admin/projects/(\d+)/categories/(\d+)/delete$~', $path, $m) && $method === 'POST') {
+            (new AdminController())->deleteCategory((int) $m[1], (int) $m[2]);
+            return;
+        }
+        if (preg_match('~^/admin/projects/(\d+)/assets/(\d+)/category$~', $path, $m) && $method === 'POST') {
+            (new AdminController())->setAssetCategory((int) $m[1], (int) $m[2]);
+            return;
+        }
         if (preg_match('~^/admin/projects/(\d+)$~', $path, $m) && $method === 'GET') {
             (new AdminController())->project((int) $m[1]);
             return;
@@ -217,6 +269,14 @@ final class Application
             }
             if ($path === '/api/v1/projects') {
                 $api->projects();
+                return;
+            }
+            if ($path === '/api/v1/station') {
+                $api->stationIndex();
+                return;
+            }
+            if (preg_match('~^/api/v1/station/projects/([^/]+)$~', $path, $m)) {
+                $api->stationProject(rawurldecode($m[1]));
                 return;
             }
             if (preg_match('~^/api/v1/projects/([^/]+)/latest$~', $path, $m)) {

@@ -8,7 +8,9 @@ use Origir\CC\Csrf;
 use Origir\CC\Database;
 use Origir\CC\RateLimiter;
 use Origir\CC\Settings;
+use Origir\CC\StationClient;
 use Origir\CC\SyncService;
+use Origir\CC\SystemUpdater;
 use Throwable;
 
 final class AdminController
@@ -58,6 +60,7 @@ final class AdminController
             'apiLatest' => api_url('/api/v1/projects/' . rawurlencode((string) $project['slug']) . '/latest'),
             'uploadLimit' => upload_limit_bytes(),
             'uploadTag' => (string) ($releases[0]['tag'] ?? ''),
+            'categories' => SyncService::categoriesFor($id),
         ], 'layouts/admin');
     }
 
@@ -340,7 +343,8 @@ final class AdminController
                 trim((string) ($_POST['tag'] ?? '')),
                 $releaseName,
                 $releaseBody,
-                trim((string) ($_POST['sha256'] ?? '')) !== '' ? trim((string) $_POST['sha256']) : null
+                trim((string) ($_POST['sha256'] ?? '')) !== '' ? trim((string) $_POST['sha256']) : null,
+                ctype_digit((string) ($_POST['category_id'] ?? '')) ? (int) $_POST['category_id'] : null
             );
             $notes = [];
             if ($result['release_created']) {
@@ -375,6 +379,316 @@ final class AdminController
         flash('success', $enabled === '1'
             ? '定时同步已开启：每 ' . $interval . ' 分钟检查一次，到期后在有页面访问时自动执行。'
             : '定时同步已关闭。');
+        redirect($back);
+    }
+
+    public function createCategory(int $projectId): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/projects/' . $projectId) . '#categories';
+        $this->requireCsrf($back);
+        if (Database::fetch('SELECT id FROM projects WHERE id = ?', [$projectId]) === null) {
+            $this->notFound();
+            return;
+        }
+        try {
+            $cat = SyncService::addCategory($projectId, (string) ($_POST['name'] ?? ''), (string) ($_POST['slug'] ?? ''));
+            flash('success', '分类已添加：' . $cat['name'] . '。');
+        } catch (Throwable $e) {
+            flash('error', '添加分类失败：' . $e->getMessage());
+        }
+        redirect($back);
+    }
+
+    public function deleteCategory(int $projectId, int $categoryId): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/projects/' . $projectId) . '#categories';
+        $this->requireCsrf($back);
+        if (SyncService::deleteCategory($projectId, $categoryId)) {
+            flash('success', '分类已删除，相关安装包已改为未分类。');
+        } else {
+            flash('error', '分类不存在。');
+        }
+        redirect($back);
+    }
+
+    public function setAssetCategory(int $projectId, int $assetId): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/projects/' . $projectId);
+        $this->requireCsrf($back);
+        $raw = trim((string) ($_POST['category_id'] ?? ''));
+        $categoryId = $raw !== '' && ctype_digit($raw) ? (int) $raw : null;
+        try {
+            if (SyncService::setAssetCategory($projectId, $assetId, $categoryId)) {
+                flash('success', '安装包分类已更新。');
+            } else {
+                flash('error', '安装包不存在。');
+            }
+        } catch (Throwable $e) {
+            flash('error', '更新分类失败：' . $e->getMessage());
+        }
+        redirect($back);
+    }
+
+    public function sources(): void
+    {
+        $this->requireAdmin();
+        $sources = Database::fetchAll(
+            "SELECT s.*, (SELECT COUNT(*) FROM projects p WHERE p.source_type = 'station' AND p.source_id = s.id) AS project_count
+             FROM update_sources s ORDER BY s.id ASC"
+        );
+        render('admin/sources', [
+            'pageTitle' => '更新源 · ' . setting('site_name', CC_NAME),
+            'activeNav' => 'sources',
+            'admin' => Auth::admin(),
+            'sources' => $sources,
+        ], 'layouts/admin');
+    }
+
+    public function source(int $id): void
+    {
+        $this->requireAdmin();
+        $source = Database::fetch('SELECT * FROM update_sources WHERE id = ?', [$id]);
+        if ($source === null) {
+            $this->notFound();
+            return;
+        }
+        $projects = Database::fetchAll("SELECT * FROM projects WHERE source_type = 'station' AND source_id = ? ORDER BY id ASC", [$id]);
+        $imported = [];
+        foreach ($projects as $project) {
+            $imported[(string) $project['upstream_slug']] = $project;
+        }
+        $manifest = null;
+        $error = null;
+        try {
+            $resp = StationClient::getJson(rtrim((string) $source['base_url'], '/') . '/api/v1/station');
+            if (empty($resp['ok']) || !is_array($resp['data'] ?? null)) {
+                throw new \RuntimeException('更新站返回的数据格式不正确。');
+            }
+            $manifest = $resp['data'];
+        } catch (Throwable $e) {
+            $error = $e->getMessage();
+        }
+        render('admin/source', [
+            'pageTitle' => $source['name'] . ' · 更新源',
+            'activeNav' => 'sources',
+            'admin' => Auth::admin(),
+            'source' => $source,
+            'projects' => $projects,
+            'imported' => $imported,
+            'manifest' => $manifest,
+            'error' => $error,
+        ], 'layouts/admin');
+    }
+
+    public function createSource(): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/sources');
+        $this->requireCsrf($back);
+        $name = trim((string) ($_POST['name'] ?? ''));
+        try {
+            $url = StationClient::normalizeBaseUrl((string) ($_POST['base_url'] ?? ''));
+            if ($name === '') {
+                $name = (string) (parse_url($url, PHP_URL_HOST) ?: '更新源');
+            }
+            if (mb_strlen($name, 'UTF-8') > 60) {
+                throw new \RuntimeException('更新源名称不能超过 60 个字符。');
+            }
+            if (Database::value('SELECT id FROM update_sources WHERE base_url = ?', [$url]) !== null) {
+                throw new \RuntimeException('该更新源地址已存在。');
+            }
+            $resp = StationClient::getJson($url . '/api/v1/station');
+            if (empty($resp['ok']) || !is_array($resp['data']['projects'] ?? null)) {
+                throw new \RuntimeException('该地址不是可用的更新站（未返回有效的站点清单）。');
+            }
+            $now = date('Y-m-d H:i:s');
+            $id = Database::insert('update_sources', [
+                'name' => $name,
+                'base_url' => $url,
+                'enabled' => 1,
+                'last_sync_status' => 'pending',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            app_log('update source created', ['id' => $id, 'base_url' => $url]);
+            flash('success', '更新源已添加：' . $name . '，可继续导入上游项目。');
+            redirect(route_url('/admin/sources/' . $id));
+        } catch (Throwable $e) {
+            flash('error', '添加更新源失败：' . $e->getMessage());
+            redirect($back);
+        }
+    }
+
+    public function importSourceProject(int $id): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/sources/' . $id);
+        $this->requireCsrf($back);
+        $source = Database::fetch('SELECT * FROM update_sources WHERE id = ?', [$id]);
+        if ($source === null) {
+            $this->notFound();
+            return;
+        }
+        $upSlug = trim((string) ($_POST['upstream_slug'] ?? ''));
+        try {
+            if (!preg_match('~^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$~', $upSlug)) {
+                throw new \RuntimeException('上游项目标识无效。');
+            }
+            if (Database::value("SELECT id FROM projects WHERE source_type = 'station' AND source_id = ? AND upstream_slug = ?", [$id, $upSlug]) !== null) {
+                throw new \RuntimeException('该项目已经导入过了。');
+            }
+            $resp = StationClient::getJson(rtrim((string) $source['base_url'], '/') . '/api/v1/station/projects/' . rawurlencode($upSlug));
+            if (empty($resp['ok']) || !is_array($resp['data']['project'] ?? null)) {
+                throw new \RuntimeException('未能从更新站获取项目信息。');
+            }
+            $up = $resp['data']['project'];
+            $baseSlug = slugify((string) ($up['slug'] ?? $upSlug), 'project');
+            $slug = $baseSlug;
+            for ($i = 2; $i < 100; $i++) {
+                if (Database::value('SELECT id FROM projects WHERE slug = ?', [$slug]) === null) {
+                    break;
+                }
+                $slug = $baseSlug . '-' . $i;
+            }
+            $name = trim((string) ($up['name'] ?? $upSlug));
+            if ($name === '') {
+                $name = $upSlug;
+            }
+            $name = mb_substr($name, 0, 60, 'UTF-8');
+            $description = mb_substr(trim((string) ($up['description'] ?? '')), 0, 300, 'UTF-8');
+            $homepage = trim((string) ($up['homepage'] ?? ''));
+            if ($homepage !== '' && (!filter_var($homepage, FILTER_VALIDATE_URL) || !preg_match('~^https?://~i', $homepage))) {
+                $homepage = '';
+            }
+            $now = date('Y-m-d H:i:s');
+            $projectId = Database::insert('projects', [
+                'slug' => $slug,
+                'repo_owner' => 'station-' . $id,
+                'repo_name' => $upSlug,
+                'repo_full' => 'station-' . $id . '/' . $upSlug,
+                'name' => $name,
+                'description' => $description,
+                'homepage' => $homepage,
+                'enabled' => 1,
+                'include_prerelease' => 1,
+                'mirror_source' => 0,
+                'last_sync_status' => 'pending',
+                'created_at' => $now,
+                'updated_at' => $now,
+                'source_type' => 'station',
+                'source_id' => $id,
+                'upstream_slug' => $upSlug,
+            ]);
+            app_log('station project imported', ['id' => $projectId, 'source_id' => $id, 'upstream' => $upSlug]);
+            @set_time_limit(0);
+            $result = SyncService::syncProject($projectId);
+            $type = $result['status'] === 'ok' ? 'success' : ($result['status'] === 'partial' ? 'info' : 'error');
+            flash($type, '已导入项目「' . $name . '」：' . $result['message']);
+            redirect(route_url('/admin/projects/' . $projectId));
+        } catch (Throwable $e) {
+            flash('error', '导入失败：' . $e->getMessage());
+            redirect($back);
+        }
+    }
+
+    public function syncSource(int $id): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/sources/' . $id);
+        $this->requireCsrf($back);
+        $source = Database::fetch('SELECT * FROM update_sources WHERE id = ?', [$id]);
+        if ($source === null) {
+            $this->notFound();
+            return;
+        }
+        @set_time_limit(0);
+        try {
+            $results = SyncService::syncSource($id);
+            if ($results === []) {
+                flash('info', '该更新源下还没有已启用的导入项目。');
+            } else {
+                $ok = 0;
+                $bad = 0;
+                $errors = [];
+                foreach ($results as $res) {
+                    if ($res['status'] === 'ok') {
+                        $ok++;
+                    } else {
+                        $bad++;
+                        $errors[] = $res['name'] . '：' . $res['message'];
+                    }
+                }
+                flash($bad === 0 ? 'success' : 'info', '同步完成：' . $ok . ' 个正常，' . $bad . ' 个异常。' . implode('；', array_slice($errors, 0, 3)));
+            }
+        } catch (Throwable $e) {
+            flash('error', '同步失败：' . $e->getMessage());
+        }
+        redirect($back);
+    }
+
+    public function deleteSource(int $id): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/sources');
+        $this->requireCsrf($back);
+        $source = Database::fetch('SELECT * FROM update_sources WHERE id = ?', [$id]);
+        if ($source === null) {
+            $this->notFound();
+            return;
+        }
+        $count = (int) Database::value("SELECT COUNT(*) FROM projects WHERE source_type = 'station' AND source_id = ?", [$id]);
+        if ($count > 0) {
+            flash('error', '该更新源下还有 ' . $count . ' 个关联项目，请先删除这些项目后再删除更新源。');
+            redirect($back);
+        }
+        Database::run('DELETE FROM update_sources WHERE id = ?', [$id]);
+        flash('success', '更新源已删除。');
+        redirect($back);
+    }
+
+    public function system(): void
+    {
+        $this->requireAdmin();
+        render('admin/system', [
+            'pageTitle' => '系统更新 · ' . setting('site_name', CC_NAME),
+            'activeNav' => 'system',
+            'admin' => Auth::admin(),
+            'check' => SystemUpdater::check(false),
+        ], 'layouts/admin');
+    }
+
+    public function checkSystem(): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/system');
+        $this->requireCsrf($back);
+        $check = SystemUpdater::check(true);
+        if (!empty($check['error'])) {
+            flash('error', '检查更新失败：' . $check['error']);
+        } elseif (!empty($check['has_update'])) {
+            flash('info', '发现新版本 v' . $check['latest'] . '，可按需在线更新。');
+        } else {
+            flash('success', '当前已是最新版本（v' . CC_VERSION . '）。');
+        }
+        redirect($back);
+    }
+
+    public function applySystemUpdate(): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/system');
+        $this->requireCsrf($back);
+        @set_time_limit(0);
+        try {
+            $result = SystemUpdater::apply();
+            flash('success', '系统已更新：v' . $result['from'] . ' → v' . $result['to'] . '。备份保存于 ' . $result['backup'] . '，请刷新页面。');
+        } catch (Throwable $e) {
+            app_log('system update failed', ['error' => $e->getMessage()]);
+            flash('error', '在线更新失败：' . $e->getMessage());
+        }
         redirect($back);
     }
 

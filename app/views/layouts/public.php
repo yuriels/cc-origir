@@ -20,6 +20,7 @@ $jsConfig = [
     <a class="brand" href="<?= e(route_url('/')) ?>" aria-label="<?= e($siteName) ?> 首页"><?= brand_html('brand') ?></a>
     <nav class="site-nav" aria-label="主导航" data-site-nav>
         <a class="nav-link<?= $activeNav === 'home' ? ' is-active' : '' ?>" href="<?= e(route_url('/')) ?>">发布索引</a>
+        <a class="nav-link<?= $activeNav === 'station' ? ' is-active' : '' ?>" href="<?= e(route_url('/station')) ?>">更新站</a>
         <a class="nav-link<?= $activeNav === 'docs' ? ' is-active' : '' ?>" href="<?= e(route_url('/docs')) ?>">API 文档</a>
         <a class="nav-link" href="<?= e(route_url('/api/v1/health')) ?>" target="_blank" rel="noopener">节点状态</a>
         <a class="nav-link" href="<?= e($isAdmin ? route_url('/admin') : route_url('/admin/login')) ?>"><?= $isAdmin ? '控制台' : '管理登录' ?></a>
@@ -47,6 +48,7 @@ $jsConfig = [
             <div>
                 <span class="footer-label">索引</span>
                 <a href="<?= e(route_url('/')) ?>">发布索引</a>
+                <a href="<?= e(route_url('/station')) ?>">更新站</a>
                 <a href="<?= e(route_url('/docs')) ?>">API 文档</a>
                 <a href="<?= e(route_url('/api/v1/health')) ?>">健康检查</a>
             </div>

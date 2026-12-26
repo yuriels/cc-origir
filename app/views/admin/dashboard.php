@@ -101,7 +101,11 @@ $statusLabels = [
                             </span>
                         </div>
                         <div class="admin-project-repo">
-                            <?= icon('github') ?><?= e($project['repo_full']) ?>
+                            <?php if (($project['source_type'] ?? 'github') === 'station'): ?>
+                                <?= icon('link') ?>更新源 #<?= e((string) $project['source_id']) ?> · <?= e((string) ($project['upstream_slug'] ?? '')) ?>
+                            <?php else: ?>
+                                <?= icon('github') ?><?= e($project['repo_full']) ?>
+                            <?php endif; ?>
                             <span class="dot-sep">·</span>
                             <code>/p/<?= e($project['slug']) ?></code>
                         </div>

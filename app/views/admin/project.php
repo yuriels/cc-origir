@@ -6,8 +6,11 @@
 /** @var string $apiLatest */
 /** @var int $uploadLimit */
 /** @var string $uploadTag */
+/** @var array<int, array<string, mixed>> $categories */
 $id = (int) $project['id'];
 $uploadTag = $uploadTag ?? '';
+$categories = $categories ?? [];
+$isStation = ($project['source_type'] ?? 'github') === 'station';
 $slug = (string) $project['slug'];
 $apiReleases = api_url('/api/v1/projects/' . rawurlencode($slug) . '/releases');
 $githubLatest = api_url('/repos/' . $project['repo_owner'] . '/' . $project['repo_name'] . '/releases/latest');
@@ -34,7 +37,11 @@ $statusMap = [
             <?php if (empty($project['enabled'])): ?><span class="tag tag-muted">公开页已停用</span><?php endif; ?>
         </div>
         <div class="admin-project-repo">
-            <?= icon('github') ?><?= e($project['repo_full']) ?>
+            <?php if ($isStation): ?>
+                <?= icon('link') ?>更新源 #<?= e((string) $project['source_id']) ?> · <?= e((string) ($project['upstream_slug'] ?? '')) ?>
+            <?php else: ?>
+                <?= icon('github') ?><?= e($project['repo_full']) ?>
+            <?php endif; ?>
             <span class="dot-sep">·</span>
             <code>/p/<?= e($slug) ?></code>
         </div>
@@ -109,6 +116,45 @@ $statusMap = [
     </section>
 
     <div class="stack-col">
+        <section class="panel" id="categories">
+            <div class="panel-head panel-head-compact">
+                <div>
+                    <span class="eyebrow">CATEGORIES</span>
+                    <h2>安装包分类</h2>
+                </div>
+            </div>
+            <p class="side-note">为项目自定义安装包分类（如 Windows、macOS、Linux 或 客户端、插件、资源包），可在上传或版本列表中为安装包指定分类；公开页、更新站与 API 会按分类展示。</p>
+            <?php if ($categories === []): ?>
+                <p class="muted-note">还没有分类。添加后可在下方上传表单和版本列表中分配。</p>
+            <?php else: ?>
+                <ul class="category-list">
+                    <?php foreach ($categories as $category): ?>
+                        <li class="category-item">
+                            <span class="category-name"><?= e($category['name']) ?> <code><?= e($category['slug']) ?></code></span>
+                            <form method="post" action="<?= e(route_url('/admin/projects/' . $id . '/categories/' . (int) $category['id'] . '/delete')) ?>" data-confirm="确定删除分类「<?= e($category['name']) ?>」吗？相关安装包会变为未分类。">
+                                <?= \Origir\CC\Csrf::field() ?>
+                                <button type="submit" class="icon-btn" title="删除分类" aria-label="删除分类 <?= e($category['name']) ?>"><?= icon('trash') ?></button>
+                            </form>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
+            <form method="post" action="<?= e(route_url('/admin/projects/' . $id . '/categories/create')) ?>" class="form-stack">
+                <?= \Origir\CC\Csrf::field() ?>
+                <div class="field-row">
+                    <label class="field">
+                        <span class="field-label">分类名称 <em>1–40 个字符</em></span>
+                        <span class="input-wrap"><input type="text" name="name" maxlength="40" placeholder="如 Windows" required></span>
+                    </label>
+                    <label class="field">
+                        <span class="field-label">标识 Slug <em>选填，用于筛选与 API</em></span>
+                        <span class="input-wrap"><input type="text" name="slug" maxlength="40" placeholder="如 windows" autocomplete="off" spellcheck="false"></span>
+                    </label>
+                </div>
+                <button type="submit" class="btn btn-ghost btn-sm"><?= icon('plus') ?>添加分类</button>
+            </form>
+        </section>
+
         <section class="panel">
             <div class="panel-head panel-head-compact">
                 <div>
@@ -188,13 +234,30 @@ $statusMap = [
         </datalist>
         <div class="field-row">
             <label class="field">
-                <span class="field-label">ZIP 更新包 <em>仅支持 .zip，最大 <?= e(format_bytes((int) $uploadLimit)) ?></em></span>
-                <span class="input-wrap"><input type="file" name="package" accept=".zip,application/zip" required></span>
+                <span class="field-label">安装包分类 <em>选填，可在版本列表中随时调整</em></span>
+                <span class="input-wrap">
+                    <select name="category_id">
+                        <option value="">未分类</option>
+                        <?php foreach ($categories as $category): ?>
+                            <option value="<?= (int) $category['id'] ?>"><?= e($category['name']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </span>
             </label>
             <label class="field">
                 <span class="field-label">预期 SHA-256 <em>选填；填写后上传文件的 SHA-256 必须与此一致</em></span>
                 <span class="input-wrap"><input type="text" name="sha256" maxlength="64" placeholder="64 位十六进制，可留空" autocomplete="off" spellcheck="false"></span>
             </label>
+        </div>
+        <div class="field">
+            <span class="field-label">ZIP 更新包 <em>仅支持 .zip，最大 <?= e(format_bytes((int) $uploadLimit)) ?>，支持拖拽</em></span>
+            <div class="upload-dropzone" data-dropzone>
+                <input class="upload-dropzone-input" type="file" name="package" accept=".zip,application/zip" required data-dropzone-input>
+                <span class="upload-dropzone-icon"><?= icon('upload') ?></span>
+                <strong>拖拽 ZIP 压缩包到此处，或点击选择文件</strong>
+                <span class="upload-dropzone-hint">松开鼠标即可选择；提交后自动检查 ZIP 结构并计算 SHA-256</span>
+                <em class="upload-dropzone-name" data-dropzone-name>尚未选择文件</em>
+            </div>
         </div>
         <label class="field">
             <span class="field-label">更新说明 <em>选填，仅新建版本时使用</em></span>
@@ -249,19 +312,32 @@ $statusMap = [
                         <div class="table-wrap">
                             <table class="data-table asset-table">
                                 <thead>
-                                    <tr><th>文件</th><th>大小</th><th>SHA-256</th><th>状态</th><th></th></tr>
+                                    <tr><th>文件</th><th>大小</th><th>分类</th><th>SHA-256</th><th>状态</th><th></th></tr>
                                 </thead>
                                 <tbody>
                                     <?php foreach ($release['assets'] as $asset): ?>
                                         <?php
                                         $verified = (int) $asset['verified'] === 1;
                                         $dlUrl = api_url('/download/' . rawurlencode($slug) . '/' . rawurlencode((string) $release['tag']) . '/' . rawurlencode((string) $asset['filename']));
+                                        $assetCategory = !empty($asset['category_id']) ? (int) $asset['category_id'] : 0;
                                         ?>
                                         <tr>
                                             <td>
                                                 <span class="file-cell"><?= icon(!empty($asset['is_source']) ? 'file' : 'box') ?><span><?= e($asset['filename']) ?><?php if (!empty($asset['is_source'])): ?><span class="tag tag-muted">源码包</span><?php endif; ?></span></span>
                                             </td>
                                             <td class="mono-cell"><?= e(format_bytes((int) $asset['size'])) ?></td>
+                                            <td>
+                                                <form method="post" action="<?= e(route_url('/admin/projects/' . $id . '/assets/' . (int) $asset['id'] . '/category')) ?>" class="inline-category-form">
+                                                    <?= \Origir\CC\Csrf::field() ?>
+                                                    <select name="category_id" aria-label="安装包分类">
+                                                        <option value="">未分类</option>
+                                                        <?php foreach ($categories as $category): ?>
+                                                            <option value="<?= (int) $category['id'] ?>"<?= $assetCategory === (int) $category['id'] ? ' selected' : '' ?>><?= e($category['name']) ?></option>
+                                                        <?php endforeach; ?>
+                                                    </select>
+                                                    <button type="submit" class="btn btn-ghost btn-sm">保存</button>
+                                                </form>
+                                            </td>
                                             <td>
                                                 <span class="hash-cell">
                                                     <code title="<?= e($asset['sha256']) ?>"><?= e(substr((string) $asset['sha256'], 0, 12)) ?>…</code>

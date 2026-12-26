@@ -18,6 +18,8 @@ final class Settings
         'auto_sync_interval' => '15',
         'auto_sync_last_at' => '',
         'auto_sync_last_result' => '',
+        'system_update_repo' => 'yuriels/cc-origir',
+        'system_update_cache' => '',
     ];
 
     public static function all(): array

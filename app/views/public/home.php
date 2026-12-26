@@ -146,9 +146,14 @@ $sampleTag = $lastProject['latest']['tag'] ?? 'v1.0.0';
                         <?php endif; ?>
                     </div>
                     <div class="project-card-head">
+                        <?php $isStationProject = ($project['source_type'] ?? 'github') === 'station'; ?>
                         <div>
                             <h3><?= e($project['name']) ?></h3>
-                            <a class="repo-link" href="https://github.com/<?= e($project['repo_full']) ?>" target="_blank" rel="noopener noreferrer"><?= icon('github') ?><?= e($project['repo_full']) ?></a>
+                            <?php if ($isStationProject): ?>
+                                <span class="repo-link"><?= icon('link') ?>来自更新源</span>
+                            <?php else: ?>
+                                <a class="repo-link" href="https://github.com/<?= e($project['repo_full']) ?>" target="_blank" rel="noopener noreferrer"><?= icon('github') ?><?= e($project['repo_full']) ?></a>
+                            <?php endif; ?>
                         </div>
                         <?php if ($latest !== null): ?>
                             <span class="version-chip">v<?= e($version) ?></span>
