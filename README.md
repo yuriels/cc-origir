@@ -3,7 +3,7 @@
 [![PHP](https://img.shields.io/badge/PHP-8.2%2B-777BB4?logo=php&logoColor=white)](#环境要求)
 [![SQLite](https://img.shields.io/badge/Database-SQLite-003B57?logo=sqlite&logoColor=white)](#技术栈)
 [![No Build Step](https://img.shields.io/badge/build-none-2ea44f)](#技术栈)
-[![Version](https://img.shields.io/badge/version-1.4.0-2ea44f)](#)
+[![Version](https://img.shields.io/badge/version-1.4.1-2ea44f)](#)
 
 一个可自托管的 **GitHub Releases 更新中继站**：同步多个 GitHub 仓库的 Releases、更新说明与附件到本地镜像，逐个校验文件大小与 SHA-256，再对外提供国内可访问的版本检测 API、GitHub Releases 兼容接口、下载镜像与校验文件。
 
@@ -252,9 +252,10 @@ Token 仅保存在本地 SQLite 数据库中，不会输出到页面、公开 AP
 - 后台 **本站更新源** 控制更新源服务（设置键 `station_enabled`、`station_name`、`station_description`、`station_token`）：
   - 开启/关闭：关闭后 `/api/v1/station` 与 `/api/v1/station/projects/{slug}` 返回 404，`/station` 页面返回 404，公开导航隐藏“更新站”入口；已同步到本站的安装包下载链接不受影响。
   - 显示名称与描述：用于更新站清单的 `data.station.name` 与 `data.station.description`，留空时使用站点名称与描述。
-  - 访问令牌：设置后，更新站两个 JSON 接口要求请求头 `Authorization: Bearer <令牌>`，缺失或错误返回 401；清单中 `data.station.requires_token` 为 `true`。令牌只保护这两个 JSON 接口，不保护安装包下载链接、`/download/…` 与公开更新站页面。
+  - 访问令牌：设置后，更新站两个 JSON 接口要求请求头 `Authorization: Bearer <令牌>`，缺失或错误返回 401；清单中 `data.station.requires_token` 为 `true`。令牌只保护这两个 JSON 接口，不保护安装包下载链接、`/download/…` 与公开更新站页面。启用令牌后，这两个接口的响应改为 `Cache-Control: private, no-store`、`Vary: Authorization`，且不再返回 `Access-Control-Allow-Origin: *`；同一 IP 15 分钟内连续 30 次令牌错误后，错误令牌请求返回 429（持有正确令牌的请求不受影响）。
+  - 令牌发送范围：消费端只对与更新源地址同源（协议、主机、端口一致）的 JSON 接口与下载请求携带令牌；重定向到其他来源或上游给出的其他域名下载地址不会携带令牌。
   - 接入信息：页面展示本站地址、清单地址、项目详情地址模板与更新站页面地址，可一键复制。
-- 后台 **更新源** 添加另一个 ORIGIR · CC 站点的地址后（如对方启用了访问令牌，在添加表单或更新源详情页填写相同令牌），可浏览其更新站清单并逐个“导入并同步”。上游项目会以 `source_type=station` 保存在本地，安装包从上游下载到本地镜像并核对大小与 SHA-256；上游分类按标识/名称映射到本地项目分类。访问令牌仅随请求发送到更新源所在域名。
+- 后台 **更新源** 添加另一个 ORIGIR · CC 站点的地址后（如对方启用了访问令牌，在添加表单或更新源详情页填写相同令牌），可浏览其更新站清单并逐个“导入并同步”。上游项目会以 `source_type=station` 保存在本地，安装包从上游下载到本地镜像并核对大小与 SHA-256；访问令牌仅随请求发送到更新源同源地址（协议、主机、端口一致）。
 - 上游安装包必须提供 SHA-256 才会被下载保存；首次同步与后续更新分别按上游清单与文件哈希比对。
 
 ### 系统在线更新

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Origir\CC\Controllers;
 
+use Origir\CC\RateLimiter;
 use Origir\CC\SyncService;
 
 final class ApiController
@@ -157,7 +158,7 @@ final class ApiController
     public function stationIndex(): void
     {
         $this->requireStationAccess();
-        json_ok(SyncService::stationIndex(), 200, $this->stationCacheHeader());
+        json_ok(SyncService::stationIndex(), 200, array_merge(self::CACHE_HEADER, $this->stationResponseHeaders()));
     }
 
     public function stationProject(string $slug): void
@@ -165,22 +166,27 @@ final class ApiController
         $this->requireStationAccess();
         $project = SyncService::findEnabledProjectBySlug($slug);
         if ($project === null) {
-            json_error('项目不存在或未启用。', 404);
+            json_error('项目不存在或未启用。', 404, [], $this->stationResponseHeaders());
         }
-        json_ok(SyncService::stationProjectDetail($project), 200, $this->stationCacheHeader());
+        json_ok(SyncService::stationProjectDetail($project), 200, array_merge(self::CACHE_HEADER, $this->stationResponseHeaders()));
     }
 
-    private function stationCacheHeader(): array
+    /**
+     * 启用访问令牌后，响应不再允许跨域通配读取，也不进入共享缓存。
+     *
+     * @return array<string, string|null>
+     */
+    private function stationResponseHeaders(): array
     {
         return trim((string) setting('station_token', '')) !== ''
-            ? ['Cache-Control' => 'private, no-store', 'Vary' => 'Authorization']
-            : self::CACHE_HEADER;
+            ? ['Cache-Control' => 'private, no-store', 'Vary' => 'Authorization', 'Access-Control-Allow-Origin' => null]
+            : [];
     }
 
     private function requireStationAccess(): void
     {
         if (!setting_on('station_enabled', true)) {
-            json_error('本站更新源服务未启用。', 404);
+            json_error('本站更新源服务未启用。', 404, [], $this->stationResponseHeaders());
         }
         $expected = trim((string) setting('station_token', ''));
         if ($expected === '') {
@@ -190,8 +196,8 @@ final class ApiController
         $auth = (string) ($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
         if ($auth === '' && function_exists('getallheaders')) {
             foreach (getallheaders() as $name => $value) {
-                if (strtolower((string) $name) === 'authorization') {
-                    $auth = (string) $value;
+                if (is_string($value) && strtolower((string) $name) === 'authorization') {
+                    $auth = $value;
                     break;
                 }
             }
@@ -199,10 +205,17 @@ final class ApiController
         if (preg_match('/^Bearer\s+(.+)$/i', trim($auth), $m)) {
             $given = trim($m[1]);
         }
-        if ($given === '' || !hash_equals($expected, $given)) {
-            header('WWW-Authenticate: Bearer');
-            json_error('更新源访问令牌无效或缺失。', 401);
+        if ($given !== '' && hash_equals($expected, $given)) {
+            return;
         }
+        $bucket = 'station_token:' . client_ip();
+        if (RateLimiter::hits($bucket) >= 30) {
+            header('Retry-After: 900');
+            json_error('访问令牌尝试次数过多，请稍后再试。', 429, [], $this->stationResponseHeaders());
+        }
+        RateLimiter::hit($bucket, 900);
+        header('WWW-Authenticate: Bearer');
+        json_error('更新源访问令牌无效或缺失。', 401, [], $this->stationResponseHeaders());
     }
 
     public function options(): void

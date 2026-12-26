@@ -13,6 +13,9 @@ final class StationClient
     public static function normalizeBaseUrl(string $url): string
     {
         $url = rtrim(trim($url), '/');
+        if ($url === '' || preg_match('/[\x00-\x20\x7f]/', $url)) {
+            throw new RuntimeException('更新站地址格式无效。');
+        }
         $parts = parse_url($url);
         if (!is_array($parts)) {
             throw new RuntimeException('更新站地址格式无效。');
@@ -47,11 +50,14 @@ final class StationClient
     }
 
     /**
+     * 下载安装包。访问令牌只会随发往 $tokenScopeUrl 同源（协议、主机、端口一致）的请求发送，
+     * 因此即使上游给出的下载地址或重定向指向其他域名，也不会携带令牌。
+     *
      * @return array{size:int, sha256:string, content_type:string, url:string}
      */
-    public static function download(string $url, string $destination, int $maxBytes, string $token = ''): array
+    public static function download(string $url, string $destination, int $maxBytes, string $token = '', string $tokenScopeUrl = ''): array
     {
-        $response = self::request($url, ['User-Agent: ORIGIR-CC/' . CC_VERSION, 'Accept: application/octet-stream'], $maxBytes, 600, $destination, $token);
+        $response = self::request($url, ['User-Agent: ORIGIR-CC/' . CC_VERSION, 'Accept: application/octet-stream'], $maxBytes, 600, $destination, $token, $tokenScopeUrl);
         if ((int) $response['status'] !== 200) {
             throw new RuntimeException('下载失败（HTTP ' . (int) $response['status'] . '）。');
         }
@@ -75,14 +81,14 @@ final class StationClient
      * @param array<int, string> $headers
      * @return array{status:int, headers:array<string,string>, body:string, url:string}
      */
-    private static function request(string $url, array $headers, int $maxBytes, int $timeout, ?string $saveTo, string $token = ''): array
+    private static function request(string $url, array $headers, int $maxBytes, int $timeout, ?string $saveTo, string $token = '', string $tokenScopeUrl = ''): array
     {
         $current = $url;
-        $originHost = strtolower((string) parse_url($url, PHP_URL_HOST));
+        $tokenOrigin = $token !== '' ? self::originOf($tokenScopeUrl !== '' ? $tokenScopeUrl : $url) : '';
         for ($hop = 0; $hop <= 5; $hop++) {
             self::assertUrl($current);
             $hopHeaders = $headers;
-            if ($token !== '' && strtolower((string) parse_url($current, PHP_URL_HOST)) === $originHost) {
+            if ($token !== '' && $tokenOrigin !== '' && self::originOf($current) === $tokenOrigin) {
                 $hopHeaders[] = 'Authorization: Bearer ' . $token;
             }
             $result = function_exists('curl_init')
@@ -280,6 +286,9 @@ final class StationClient
 
     private static function assertUrl(string $url): void
     {
+        if ($url === '' || preg_match('/[\x00-\x20\x7f]/', $url)) {
+            throw new RuntimeException('更新站地址格式无效。');
+        }
         $parts = parse_url($url);
         if (!is_array($parts)) {
             throw new RuntimeException('更新站地址格式无效。');
@@ -289,6 +298,27 @@ final class StationClient
         if ($host === '' || !in_array($scheme, ['http', 'https'], true)) {
             throw new RuntimeException('更新站地址格式无效。');
         }
+    }
+
+    /**
+     * 规范化来源为 scheme://host:port，用于判断是否可以携带访问令牌。
+     */
+    private static function originOf(string $url): string
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts)) {
+            return '';
+        }
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        if ($scheme === '' || $host === '') {
+            return '';
+        }
+        $port = (int) ($parts['port'] ?? 0);
+        if ($port === 0) {
+            $port = $scheme === 'https' ? 443 : 80;
+        }
+        return $scheme . '://' . $host . ':' . $port;
     }
 
     private static function resolveUrl(string $base, string $location): string

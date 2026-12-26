@@ -180,7 +180,7 @@ final class SyncService
                             Filesystem::ensureDir(dirname($fullPath));
                             $tmp = STORAGE_PATH . '/tmp/asset-' . bin2hex(random_bytes(6)) . '.part';
                             try {
-                                $dl = StationClient::download($url, $tmp, $maxBytes, $sourceToken);
+                                $dl = StationClient::download($url, $tmp, $maxBytes, $sourceToken, $base);
                                 if ($upSize > 0 && $dl['size'] !== $upSize) {
                                     throw new RuntimeException('文件大小与更新站记录不一致（' . $dl['size'] . ' ≠ ' . $upSize . '）');
                                 }

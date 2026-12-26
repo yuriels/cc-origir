@@ -140,6 +140,10 @@ function json_response(array $payload, int $status = 200, array $headers = []): 
     header('Cache-Control: no-store');
     header('Access-Control-Allow-Origin: *');
     foreach ($headers as $name => $value) {
+        if ($value === null) {
+            header_remove($name);
+            continue;
+        }
         header($name . ': ' . $value);
     }
     echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -151,9 +155,9 @@ function json_ok(array $data = [], int $status = 200, array $headers = []): neve
     json_response(['ok' => true, 'data' => $data], $status, $headers);
 }
 
-function json_error(string $message, int $status = 400, array $extra = []): never
+function json_error(string $message, int $status = 400, array $extra = [], array $headers = []): never
 {
-    json_response(array_merge(['ok' => false, 'error' => $message], $extra), $status);
+    json_response(array_merge(['ok' => false, 'error' => $message], $extra), $status, $headers);
 }
 
 function request_wants_json(): bool
