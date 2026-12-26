@@ -7,7 +7,7 @@ use PDO;
 
 final class Schema
 {
-    public const VERSION = 2;
+    public const VERSION = 3;
 
     public static function migrate(PDO $pdo): void
     {
@@ -125,6 +125,7 @@ final class Schema
         self::ensureColumn($pdo, 'projects', 'source_id', 'INTEGER NOT NULL DEFAULT 0');
         self::ensureColumn($pdo, 'projects', 'upstream_slug', "TEXT NOT NULL DEFAULT ''");
         self::ensureColumn($pdo, 'assets', 'category_id', 'INTEGER REFERENCES categories(id) ON DELETE SET NULL');
+        self::ensureColumn($pdo, 'update_sources', 'api_token', "TEXT NOT NULL DEFAULT ''");
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_assets_category ON assets (category_id)');
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_projects_source ON projects (source_type, source_id)');
         $pdo->exec('PRAGMA user_version = ' . self::VERSION);

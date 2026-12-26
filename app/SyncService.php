@@ -80,7 +80,8 @@ final class SyncService
                 throw new RuntimeException('项目未设置上游项目标识。');
             }
             $base = rtrim((string) $source['base_url'], '/');
-            $response = StationClient::getJson($base . '/api/v1/station/projects/' . rawurlencode($upstreamSlug));
+            $sourceToken = trim((string) ($source['api_token'] ?? ''));
+            $response = StationClient::getJson($base . '/api/v1/station/projects/' . rawurlencode($upstreamSlug), 4 * 1024 * 1024, $sourceToken);
             if (empty($response['ok']) || !is_array($response['data'] ?? null)) {
                 throw new RuntimeException('更新站返回的数据格式不正确。');
             }
@@ -179,7 +180,7 @@ final class SyncService
                             Filesystem::ensureDir(dirname($fullPath));
                             $tmp = STORAGE_PATH . '/tmp/asset-' . bin2hex(random_bytes(6)) . '.part';
                             try {
-                                $dl = StationClient::download($url, $tmp, $maxBytes);
+                                $dl = StationClient::download($url, $tmp, $maxBytes, $sourceToken);
                                 if ($upSize > 0 && $dl['size'] !== $upSize) {
                                     throw new RuntimeException('文件大小与更新站记录不一致（' . $dl['size'] . ' ≠ ' . $upSize . '）');
                                 }
@@ -344,12 +345,16 @@ final class SyncService
                 'categories' => $categories,
             ];
         }
+        $stationName = trim((string) setting('station_name', ''));
+        $stationDesc = trim((string) setting('station_description', ''));
         return [
             'station' => [
-                'name' => (string) setting('site_name', CC_NAME),
+                'name' => $stationName !== '' ? $stationName : (string) setting('site_name', CC_NAME),
+                'description' => $stationDesc !== '' ? $stationDesc : (string) setting('site_description', ''),
                 'version' => CC_VERSION,
                 'base_url' => base_url(),
                 'generated_at' => date('c'),
+                'requires_token' => trim((string) setting('station_token', '')) !== '',
             ],
             'projects' => $items,
         ];

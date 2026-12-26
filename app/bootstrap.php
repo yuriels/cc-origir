@@ -9,7 +9,7 @@ define('STORAGE_PATH', ROOT_PATH . '/storage');
 define('PUBLIC_PATH', ROOT_PATH . '/public');
 define('VIEW_PATH', APP_PATH . '/views');
 define('CC_NAME', 'ORIGIR · CC');
-define('CC_VERSION', '1.3.0');
+define('CC_VERSION', '1.4.0');
 
 require APP_PATH . '/helpers.php';
 

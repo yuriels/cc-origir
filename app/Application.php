@@ -181,6 +181,14 @@ final class Application
             (new AdminController())->updateSchedule();
             return;
         }
+        if ($path === '/admin/station' && $method === 'GET') {
+            (new AdminController())->stationSource();
+            return;
+        }
+        if ($path === '/admin/station/update' && $method === 'POST') {
+            (new AdminController())->updateStationSource();
+            return;
+        }
         if ($path === '/admin/sources' && $method === 'GET') {
             (new AdminController())->sources();
             return;
@@ -191,6 +199,10 @@ final class Application
         }
         if (preg_match('~^/admin/sources/(\d+)$~', $path, $m) && $method === 'GET') {
             (new AdminController())->source((int) $m[1]);
+            return;
+        }
+        if (preg_match('~^/admin/sources/(\d+)/token$~', $path, $m) && $method === 'POST') {
+            (new AdminController())->updateSourceToken((int) $m[1]);
             return;
         }
         if (preg_match('~^/admin/sources/(\d+)/import$~', $path, $m) && $method === 'POST') {

@@ -31,9 +31,9 @@ final class StationClient
     /**
      * @return array<string, mixed>
      */
-    public static function getJson(string $url, int $maxBytes = 4 * 1024 * 1024): array
+    public static function getJson(string $url, int $maxBytes = 4 * 1024 * 1024, string $token = ''): array
     {
-        $response = self::request($url, ['Accept: application/json', 'User-Agent: ORIGIR-CC/' . CC_VERSION], $maxBytes, 20, null);
+        $response = self::request($url, ['Accept: application/json', 'User-Agent: ORIGIR-CC/' . CC_VERSION], $maxBytes, 20, null, $token);
         $status = (int) $response['status'];
         $data = json_decode((string) $response['body'], true);
         if ($status !== 200) {
@@ -49,9 +49,9 @@ final class StationClient
     /**
      * @return array{size:int, sha256:string, content_type:string, url:string}
      */
-    public static function download(string $url, string $destination, int $maxBytes): array
+    public static function download(string $url, string $destination, int $maxBytes, string $token = ''): array
     {
-        $response = self::request($url, ['User-Agent: ORIGIR-CC/' . CC_VERSION, 'Accept: application/octet-stream'], $maxBytes, 600, $destination);
+        $response = self::request($url, ['User-Agent: ORIGIR-CC/' . CC_VERSION, 'Accept: application/octet-stream'], $maxBytes, 600, $destination, $token);
         if ((int) $response['status'] !== 200) {
             throw new RuntimeException('下载失败（HTTP ' . (int) $response['status'] . '）。');
         }
@@ -75,14 +75,19 @@ final class StationClient
      * @param array<int, string> $headers
      * @return array{status:int, headers:array<string,string>, body:string, url:string}
      */
-    private static function request(string $url, array $headers, int $maxBytes, int $timeout, ?string $saveTo): array
+    private static function request(string $url, array $headers, int $maxBytes, int $timeout, ?string $saveTo, string $token = ''): array
     {
         $current = $url;
+        $originHost = strtolower((string) parse_url($url, PHP_URL_HOST));
         for ($hop = 0; $hop <= 5; $hop++) {
             self::assertUrl($current);
+            $hopHeaders = $headers;
+            if ($token !== '' && strtolower((string) parse_url($current, PHP_URL_HOST)) === $originHost) {
+                $hopHeaders[] = 'Authorization: Bearer ' . $token;
+            }
             $result = function_exists('curl_init')
-                ? self::curlOnce($current, $headers, $maxBytes, $timeout, $saveTo)
-                : self::streamOnce($current, $headers, $maxBytes, $timeout, $saveTo);
+                ? self::curlOnce($current, $hopHeaders, $maxBytes, $timeout, $saveTo)
+                : self::streamOnce($current, $hopHeaders, $maxBytes, $timeout, $saveTo);
             $status = (int) $result['status'];
             if (in_array($status, [301, 302, 303, 307, 308], true)) {
                 $location = (string) ($result['headers']['location'] ?? '');

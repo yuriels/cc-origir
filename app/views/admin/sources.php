@@ -33,9 +33,13 @@ $statusLabels = [
                 <span class="input-wrap"><input type="url" name="base_url" required placeholder="https://cc.example.com" spellcheck="false"></span>
             </label>
         </div>
+        <label class="field">
+            <span class="field-label">上游访问令牌 <em>选填；如对方站点开启了访问令牌，请填写相同值</em></span>
+            <span class="input-wrap"><?= icon('lock') ?><input type="password" name="api_token" placeholder="8–128 位字母、数字、下划线或连字符" autocomplete="off" spellcheck="false"></span>
+        </label>
         <div class="form-actions-between">
             <button type="submit" class="btn btn-primary"><?= icon('plus') ?><span data-loading-label="正在验证更新站…">添加并验证</span></button>
-            <span class="form-note">本站会在 <code>/api/v1/station</code> 提供更新站清单，可被其他 ORIGIR · CC 站点添加为更新源。</span>
+            <span class="form-note">本站的更新站服务可在 <a class="text-link" href="<?= e(route_url('/admin/station')) ?>">本站更新源</a> 中开启、关闭或配置访问令牌。</span>
         </div>
     </form>
 </section>
@@ -70,7 +74,12 @@ $statusLabels = [
                         <tr>
                             <td>
                                 <strong><?= e($source['name']) ?></strong>
-                                <div><span class="status-badge <?= e($stClass) ?>"><?= e($stText) ?></span></div>
+                                <div>
+                                    <span class="status-badge <?= e($stClass) ?>"><?= e($stText) ?></span>
+                                    <?php if (trim((string) ($source['api_token'] ?? '')) !== ''): ?>
+                                        <span class="tag tag-muted"><?= icon('lock') ?>需要令牌</span>
+                                    <?php endif; ?>
+                                </div>
                                 <?php if (!empty($source['last_sync_error'])): ?>
                                     <p class="muted-note"><?= e(mb_strimwidth((string) $source['last_sync_error'], 0, 120, '…', 'UTF-8')) ?></p>
                                 <?php endif; ?>

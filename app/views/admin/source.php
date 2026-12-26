@@ -48,6 +48,37 @@ $upstreamProjects = is_array($manifest['projects'] ?? null) ? $manifest['project
 </header>
 
 <section class="panel">
+    <div class="panel-head panel-head-compact">
+        <div>
+            <span class="eyebrow">UPSTREAM ACCESS</span>
+            <h2>上游访问令牌</h2>
+            <p>如上游站点在“本站更新源”中开启了访问令牌，请在此填写相同令牌。令牌仅随请求发送到该更新源域名，不会展示给前台访客。</p>
+        </div>
+    </div>
+    <?php $hasSourceToken = trim((string) ($source['api_token'] ?? '')) !== ''; ?>
+    <form method="post" action="<?= e(route_url('/admin/sources/' . (int) $source['id'] . '/token')) ?>" class="form-stack">
+        <?= \Origir\CC\Csrf::field() ?>
+        <label class="field">
+            <span class="field-label">
+                访问令牌
+                <em><?= $hasSourceToken ? '已配置 · 留空保持不变' : '未配置 · 请求上游时不携带令牌' ?></em>
+            </span>
+            <span class="input-wrap"><?= icon('lock') ?><input type="password" name="api_token" placeholder="<?= $hasSourceToken ? '••••••••••••••••（留空保持不变）' : '8–128 位字母、数字、下划线或连字符' ?>" autocomplete="off" spellcheck="false"></span>
+        </label>
+        <?php if ($hasSourceToken): ?>
+            <label class="check-row check-row-compact">
+                <input type="checkbox" name="clear_api_token" value="1">
+                <span><strong>清除已保存的令牌</strong><em>清除后将不再携带访问令牌请求上游</em></span>
+            </label>
+        <?php endif; ?>
+        <div class="form-actions-between">
+            <button type="submit" class="btn btn-ghost btn-sm"><?= icon('check') ?>保存令牌</button>
+            <span class="form-note">更新令牌后，重新读取上游清单或同步项目即可验证是否有效。</span>
+        </div>
+    </form>
+</section>
+
+<section class="panel">
     <div class="panel-head">
         <div>
             <span class="eyebrow">UPSTREAM PROJECTS</span>

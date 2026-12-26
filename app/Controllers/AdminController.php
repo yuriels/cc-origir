@@ -432,6 +432,91 @@ final class AdminController
         redirect($back);
     }
 
+    public function stationSource(): void
+    {
+        $this->requireAdmin();
+        render('admin/station_source', [
+            'pageTitle' => '本站更新源 · ' . setting('site_name', CC_NAME),
+            'activeNav' => 'station',
+            'admin' => Auth::admin(),
+            'enabled' => setting_on('station_enabled', true),
+            'stationName' => (string) setting('station_name', ''),
+            'stationDescription' => (string) setting('station_description', ''),
+            'hasToken' => trim((string) setting('station_token', '')) !== '',
+            'baseUrl' => base_url(),
+            'manifestUrl' => api_url('/api/v1/station'),
+            'projectUrlTemplate' => api_url('/api/v1/station/projects/{slug}'),
+            'stationPageUrl' => route_url('/station'),
+            'stats' => SyncService::projectStats(),
+        ], 'layouts/admin');
+    }
+
+    public function updateStationSource(): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/station');
+        $this->requireCsrf($back);
+        $name = trim((string) ($_POST['station_name'] ?? ''));
+        $description = trim((string) ($_POST['station_description'] ?? ''));
+        $tokenInput = trim((string) ($_POST['station_token'] ?? ''));
+        $clearToken = !empty($_POST['clear_station_token']);
+        if (mb_strlen($name, 'UTF-8') > 60) {
+            flash('error', '更新源名称不能超过 60 个字符。');
+            redirect($back);
+        }
+        if (mb_strlen($description, 'UTF-8') > 200) {
+            flash('error', '更新源描述不能超过 200 个字符。');
+            redirect($back);
+        }
+        if ($tokenInput !== '' && !preg_match('/^[A-Za-z0-9_\-]{8,128}$/', $tokenInput)) {
+            flash('error', '访问令牌格式不正确，应为 8–128 位字母、数字、下划线或连字符。');
+            redirect($back);
+        }
+        $enabled = !empty($_POST['station_enabled']) ? '1' : '0';
+        $save = [
+            'station_enabled' => $enabled,
+            'station_name' => $name,
+            'station_description' => $description,
+        ];
+        if ($clearToken) {
+            $save['station_token'] = '';
+        } elseif ($tokenInput !== '') {
+            $save['station_token'] = $tokenInput;
+        }
+        Settings::setMany($save);
+        app_log('station source settings updated', ['enabled' => $enabled, 'token' => isset($save['station_token']) ? ($save['station_token'] === '' ? 'cleared' : 'updated') : 'unchanged']);
+        flash('success', $enabled === '1' ? '本站更新源服务设置已保存，服务已开启。' : '本站更新源服务设置已保存，服务已关闭。');
+        redirect($back);
+    }
+
+    public function updateSourceToken(int $id): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/sources/' . $id);
+        $this->requireCsrf($back);
+        $source = Database::fetch('SELECT * FROM update_sources WHERE id = ?', [$id]);
+        if ($source === null) {
+            $this->notFound();
+            return;
+        }
+        $tokenInput = trim((string) ($_POST['api_token'] ?? ''));
+        $clearToken = !empty($_POST['clear_api_token']);
+        if ($tokenInput !== '' && !preg_match('/^[A-Za-z0-9_\-]{8,128}$/', $tokenInput)) {
+            flash('error', '访问令牌格式不正确，应为 8–128 位字母、数字、下划线或连字符。');
+            redirect($back);
+        }
+        if ($clearToken) {
+            Database::run('UPDATE update_sources SET api_token = ?, updated_at = ? WHERE id = ?', ['', date('Y-m-d H:i:s'), $id]);
+            flash('success', '已清除上游访问令牌。');
+        } elseif ($tokenInput !== '') {
+            Database::run('UPDATE update_sources SET api_token = ?, updated_at = ? WHERE id = ?', [$tokenInput, date('Y-m-d H:i:s'), $id]);
+            flash('success', '上游访问令牌已更新。');
+        } else {
+            flash('info', '未填写新令牌，保持原有设置。');
+        }
+        redirect($back);
+    }
+
     public function sources(): void
     {
         $this->requireAdmin();
@@ -463,7 +548,11 @@ final class AdminController
         $manifest = null;
         $error = null;
         try {
-            $resp = StationClient::getJson(rtrim((string) $source['base_url'], '/') . '/api/v1/station');
+            $resp = StationClient::getJson(
+                rtrim((string) $source['base_url'], '/') . '/api/v1/station',
+                4 * 1024 * 1024,
+                trim((string) ($source['api_token'] ?? ''))
+            );
             if (empty($resp['ok']) || !is_array($resp['data'] ?? null)) {
                 throw new \RuntimeException('更新站返回的数据格式不正确。');
             }
@@ -500,7 +589,11 @@ final class AdminController
             if (Database::value('SELECT id FROM update_sources WHERE base_url = ?', [$url]) !== null) {
                 throw new \RuntimeException('该更新源地址已存在。');
             }
-            $resp = StationClient::getJson($url . '/api/v1/station');
+            $tokenInput = trim((string) ($_POST['api_token'] ?? ''));
+            if ($tokenInput !== '' && !preg_match('/^[A-Za-z0-9_\-]{8,128}$/', $tokenInput)) {
+                throw new \RuntimeException('访问令牌格式不正确，应为 8–128 位字母、数字、下划线或连字符。');
+            }
+            $resp = StationClient::getJson($url . '/api/v1/station', 4 * 1024 * 1024, $tokenInput);
             if (empty($resp['ok']) || !is_array($resp['data']['projects'] ?? null)) {
                 throw new \RuntimeException('该地址不是可用的更新站（未返回有效的站点清单）。');
             }
@@ -508,6 +601,7 @@ final class AdminController
             $id = Database::insert('update_sources', [
                 'name' => $name,
                 'base_url' => $url,
+                'api_token' => $tokenInput,
                 'enabled' => 1,
                 'last_sync_status' => 'pending',
                 'created_at' => $now,
@@ -540,7 +634,11 @@ final class AdminController
             if (Database::value("SELECT id FROM projects WHERE source_type = 'station' AND source_id = ? AND upstream_slug = ?", [$id, $upSlug]) !== null) {
                 throw new \RuntimeException('该项目已经导入过了。');
             }
-            $resp = StationClient::getJson(rtrim((string) $source['base_url'], '/') . '/api/v1/station/projects/' . rawurlencode($upSlug));
+            $resp = StationClient::getJson(
+                rtrim((string) $source['base_url'], '/') . '/api/v1/station/projects/' . rawurlencode($upSlug),
+                4 * 1024 * 1024,
+                trim((string) ($source['api_token'] ?? ''))
+            );
             if (empty($resp['ok']) || !is_array($resp['data']['project'] ?? null)) {
                 throw new \RuntimeException('未能从更新站获取项目信息。');
             }

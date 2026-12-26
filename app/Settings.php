@@ -20,6 +20,10 @@ final class Settings
         'auto_sync_last_result' => '',
         'system_update_repo' => 'yuriels/cc-origir',
         'system_update_cache' => '',
+        'station_enabled' => '1',
+        'station_name' => '',
+        'station_description' => '',
+        'station_token' => '',
     ];
 
     public static function all(): array

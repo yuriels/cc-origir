@@ -156,16 +156,53 @@ final class ApiController
 
     public function stationIndex(): void
     {
-        json_ok(SyncService::stationIndex(), 200, self::CACHE_HEADER);
+        $this->requireStationAccess();
+        json_ok(SyncService::stationIndex(), 200, $this->stationCacheHeader());
     }
 
     public function stationProject(string $slug): void
     {
+        $this->requireStationAccess();
         $project = SyncService::findEnabledProjectBySlug($slug);
         if ($project === null) {
             json_error('项目不存在或未启用。', 404);
         }
-        json_ok(SyncService::stationProjectDetail($project), 200, self::CACHE_HEADER);
+        json_ok(SyncService::stationProjectDetail($project), 200, $this->stationCacheHeader());
+    }
+
+    private function stationCacheHeader(): array
+    {
+        return trim((string) setting('station_token', '')) !== ''
+            ? ['Cache-Control' => 'private, no-store', 'Vary' => 'Authorization']
+            : self::CACHE_HEADER;
+    }
+
+    private function requireStationAccess(): void
+    {
+        if (!setting_on('station_enabled', true)) {
+            json_error('本站更新源服务未启用。', 404);
+        }
+        $expected = trim((string) setting('station_token', ''));
+        if ($expected === '') {
+            return;
+        }
+        $given = '';
+        $auth = (string) ($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+        if ($auth === '' && function_exists('getallheaders')) {
+            foreach (getallheaders() as $name => $value) {
+                if (strtolower((string) $name) === 'authorization') {
+                    $auth = (string) $value;
+                    break;
+                }
+            }
+        }
+        if (preg_match('/^Bearer\s+(.+)$/i', trim($auth), $m)) {
+            $given = trim($m[1]);
+        }
+        if ($given === '' || !hash_equals($expected, $given)) {
+            header('WWW-Authenticate: Bearer');
+            json_error('更新源访问令牌无效或缺失。', 401);
+        }
     }
 
     public function options(): void

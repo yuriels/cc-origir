@@ -50,6 +50,10 @@ final class PublicController
 
     public function station(): void
     {
+        if (!setting_on('station_enabled', true)) {
+            $this->notFound();
+            return;
+        }
         $projects = SyncService::projectsWithLatest(true);
         $items = [];
         $allCategories = [];
