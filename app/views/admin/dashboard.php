@@ -34,7 +34,7 @@ $statusLabels = [
     <div class="admin-stat">
         <span class="stat-label">启用项目</span>
         <strong><?= e((string) $stats['projects']) ?><?php if ((int) $stats['total_projects'] > (int) $stats['projects']): ?><small> / <?= e((string) $stats['total_projects']) ?></small><?php endif; ?></strong>
-        <span class="stat-note">GitHub 仓库</span>
+        <span class="stat-note">已启用项目</span>
     </div>
     <div class="admin-stat">
         <span class="stat-label">发布版本</span>
@@ -101,8 +101,11 @@ $statusLabels = [
                             </span>
                         </div>
                         <div class="admin-project-repo">
-                            <?php if (($project['source_type'] ?? 'github') === 'station'): ?>
+                            <?php $sourceType = (string) ($project['source_type'] ?? 'github'); ?>
+                            <?php if ($sourceType === 'station'): ?>
                                 <?= icon('link') ?>更新源 #<?= e((string) $project['source_id']) ?> · <?= e((string) ($project['upstream_slug'] ?? '')) ?>
+                            <?php elseif ($sourceType === 'external'): ?>
+                                <?= icon('server') ?>外部项目 · <?= trim((string) ($project['manifest_url'] ?? '')) !== '' ? '在线检测 + 手动上传' : '手动上传' ?>
                             <?php else: ?>
                                 <?= icon('github') ?><?= e($project['repo_full']) ?>
                             <?php endif; ?>
@@ -123,7 +126,7 @@ $statusLabels = [
                         <a class="btn btn-ghost btn-sm" href="<?= e(route_url('/admin/projects/' . $project['id'])) ?>"><?= icon('settings') ?>管理</a>
                         <form method="post" action="<?= e(route_url('/admin/projects/' . $project['id'] . '/sync')) ?>" data-loading-form>
                             <?= \Origir\CC\Csrf::field() ?>
-                            <button type="submit" class="btn btn-primary btn-sm"><?= icon('refresh') ?><span data-loading-label="同步中…">立即同步</span></button>
+                            <button type="submit" class="btn btn-primary btn-sm"><?= icon('refresh') ?><span data-loading-label="同步中…"><?= ($project['source_type'] ?? '') === 'external' ? '检测更新' : '立即同步' ?></span></button>
                         </form>
                         <a class="icon-btn" href="<?= e(route_url('/p/' . rawurlencode((string) $project['slug']))) ?>" target="_blank" rel="noopener" title="查看公开页" aria-label="查看 <?= e($project['name']) ?> 公开页"><?= icon('external') ?></a>
                     </div>
@@ -139,7 +142,7 @@ $statusLabels = [
             <div>
                 <span class="eyebrow">ADD PROJECT</span>
                 <h2>添加 GitHub 仓库</h2>
-                <p>只需填写仓库地址，其余信息可留空并使用默认值。</p>
+                <p>只需填写仓库地址，其余信息可留空并使用默认值。没有 GitHub 仓库？可<a class="text-link" href="<?= e(route_url('/admin/station')) ?>#external-project">添加外部项目</a>。</p>
             </div>
         </div>
         <form method="post" action="<?= e(route_url('/admin/projects/create')) ?>" class="form-stack">

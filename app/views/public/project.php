@@ -39,8 +39,11 @@ $latestAllVerified = $latestAssets !== [] && $latestVerifiedCount === count($lat
             <h1><?= e($project['name']) ?></h1>
             <p class="project-hero-desc"><?= e($project['description'] !== '' ? $project['description'] : '该项目尚未填写描述。') ?></p>
             <div class="project-hero-links">
-                <?php if (($project['source_type'] ?? 'github') === 'station'): ?>
+                <?php $sourceType = (string) ($project['source_type'] ?? 'github'); ?>
+                <?php if ($sourceType === 'station'): ?>
                     <span class="chip-link"><?= icon('link') ?>来自更新源</span>
+                <?php elseif ($sourceType === 'external'): ?>
+                    <span class="chip-link"><?= icon('server') ?>外部项目</span>
                 <?php else: ?>
                     <a class="chip-link" href="https://github.com/<?= e($project['repo_full']) ?>" target="_blank" rel="noopener noreferrer"><?= icon('github') ?><?= e($project['repo_full']) ?><?= icon('arrow-up-right') ?></a>
                 <?php endif; ?>

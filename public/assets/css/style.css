@@ -4406,3 +4406,19 @@ html[data-theme="light"] .theme-toggle .theme-icon-moon {
     flex-wrap: wrap;
     gap: 6px;
 }
+
+.form-note-box summary {
+    cursor: pointer;
+    color: var(--text-soft);
+    font-size: 13px;
+}
+
+.form-note-box[open] summary {
+    margin-bottom: 6px;
+}
+
+.form-note-box pre.code-block {
+    margin-top: 10px;
+    white-space: pre;
+    overflow-x: auto;
+}

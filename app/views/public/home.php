@@ -71,7 +71,7 @@ $sampleTag = $lastProject['latest']['tag'] ?? 'v1.0.0';
     <div class="stat-cell">
         <span class="stat-label">同步项目</span>
         <strong class="stat-value"><?= e((string) $stats['projects']) ?></strong>
-        <span class="stat-note">个 GitHub 仓库</span>
+        <span class="stat-note">个启用项目</span>
     </div>
     <div class="stat-cell">
         <span class="stat-label">发布版本</span>
@@ -146,11 +146,13 @@ $sampleTag = $lastProject['latest']['tag'] ?? 'v1.0.0';
                         <?php endif; ?>
                     </div>
                     <div class="project-card-head">
-                        <?php $isStationProject = ($project['source_type'] ?? 'github') === 'station'; ?>
+                        <?php $sourceType = (string) ($project['source_type'] ?? 'github'); ?>
                         <div>
                             <h3><?= e($project['name']) ?></h3>
-                            <?php if ($isStationProject): ?>
+                            <?php if ($sourceType === 'station'): ?>
                                 <span class="repo-link"><?= icon('link') ?>来自更新源</span>
+                            <?php elseif ($sourceType === 'external'): ?>
+                                <span class="repo-link"><?= icon('server') ?>外部项目</span>
                             <?php else: ?>
                                 <a class="repo-link" href="https://github.com/<?= e($project['repo_full']) ?>" target="_blank" rel="noopener noreferrer"><?= icon('github') ?><?= e($project['repo_full']) ?></a>
                             <?php endif; ?>

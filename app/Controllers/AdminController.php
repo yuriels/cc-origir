@@ -248,19 +248,42 @@ final class AdminController
             flash('error', '项目主页需以 http:// 或 https:// 开头。');
             redirect($back);
         }
-        Database::run(
-            'UPDATE projects SET name = ?, description = ?, homepage = ?, enabled = ?, include_prerelease = ?, mirror_source = ?, updated_at = ? WHERE id = ?',
-            [
-                $name,
-                $description,
-                $homepage,
-                !empty($_POST['enabled']) ? 1 : 0,
-                !empty($_POST['include_prerelease']) ? 1 : 0,
-                !empty($_POST['mirror_source']) ? 1 : 0,
-                date('Y-m-d H:i:s'),
-                $id,
-            ]
-        );
+        $isExternal = ($project['source_type'] ?? 'github') === 'external';
+        if ($isExternal) {
+            try {
+                $manifestUrl = SyncService::normalizeManifestUrl((string) ($_POST['manifest_url'] ?? ''));
+            } catch (Throwable $e) {
+                flash('error', $e->getMessage());
+                redirect($back);
+            }
+            Database::run(
+                'UPDATE projects SET name = ?, description = ?, homepage = ?, enabled = ?, include_prerelease = ?, manifest_url = ?, updated_at = ? WHERE id = ?',
+                [
+                    $name,
+                    $description,
+                    $homepage,
+                    !empty($_POST['enabled']) ? 1 : 0,
+                    !empty($_POST['include_prerelease']) ? 1 : 0,
+                    $manifestUrl,
+                    date('Y-m-d H:i:s'),
+                    $id,
+                ]
+            );
+        } else {
+            Database::run(
+                'UPDATE projects SET name = ?, description = ?, homepage = ?, enabled = ?, include_prerelease = ?, mirror_source = ?, updated_at = ? WHERE id = ?',
+                [
+                    $name,
+                    $description,
+                    $homepage,
+                    !empty($_POST['enabled']) ? 1 : 0,
+                    !empty($_POST['include_prerelease']) ? 1 : 0,
+                    !empty($_POST['mirror_source']) ? 1 : 0,
+                    date('Y-m-d H:i:s'),
+                    $id,
+                ]
+            );
+        }
         flash('success', '项目设置已保存。');
         redirect($back);
     }
@@ -308,16 +331,7 @@ final class AdminController
         }
         $error = (int) $file['error'];
         if ($error !== UPLOAD_ERR_OK) {
-            $messages = [
-                UPLOAD_ERR_INI_SIZE => '上传文件超过 PHP upload_max_filesize 限制（当前 ' . (string) ini_get('upload_max_filesize') . '）。',
-                UPLOAD_ERR_FORM_SIZE => '上传文件超过表单允许的大小。',
-                UPLOAD_ERR_PARTIAL => '文件只上传了一部分，请重新上传。',
-                UPLOAD_ERR_NO_FILE => '请选择要上传的 ZIP 压缩包。',
-                UPLOAD_ERR_NO_TMP_DIR => '服务器缺少临时目录，无法接收上传。',
-                UPLOAD_ERR_CANT_WRITE => '服务器无法写入临时文件，无法接收上传。',
-                UPLOAD_ERR_EXTENSION => '上传被 PHP 扩展中断。',
-            ];
-            flash('error', $messages[$error] ?? ('上传失败（错误码 ' . $error . '）。'));
+            flash('error', $this->uploadErrorMessage($error));
             redirect($back);
         }
         if (!is_uploaded_file((string) $file['tmp_name'])) {
@@ -435,6 +449,10 @@ final class AdminController
     public function stationSource(): void
     {
         $this->requireAdmin();
+        $externalProjects = array_values(array_filter(
+            SyncService::projectsWithLatest(false),
+            static fn (array $p): bool => ($p['source_type'] ?? 'github') === 'external'
+        ));
         render('admin/station_source', [
             'pageTitle' => '本站更新源 · ' . setting('site_name', CC_NAME),
             'activeNav' => 'station',
@@ -448,7 +466,75 @@ final class AdminController
             'projectUrlTemplate' => api_url('/api/v1/station/projects/{slug}'),
             'stationPageUrl' => route_url('/station'),
             'stats' => SyncService::projectStats(),
+            'externalProjects' => $externalProjects,
         ], 'layouts/admin');
+    }
+
+    public function createExternalProject(): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/station') . '#external-project';
+        $this->requireCsrf($back);
+        $name = trim((string) ($_POST['name'] ?? ''));
+        $slugInput = trim((string) ($_POST['slug'] ?? ''));
+        $description = trim((string) ($_POST['description'] ?? ''));
+        $homepage = trim((string) ($_POST['homepage'] ?? ''));
+        if ($name === '' || mb_strlen($name, 'UTF-8') > 60) {
+            flash('error', '外部项目名称需为 1–60 个字符。');
+            redirect($back);
+        }
+        if (mb_strlen($description, 'UTF-8') > 300) {
+            flash('error', '项目描述不能超过 300 个字符。');
+            redirect($back);
+        }
+        if ($homepage !== '' && (!filter_var($homepage, FILTER_VALIDATE_URL) || !preg_match('~^https?://~i', $homepage))) {
+            flash('error', '项目主页需以 http:// 或 https:// 开头。');
+            redirect($back);
+        }
+        try {
+            $manifestUrl = SyncService::normalizeManifestUrl((string) ($_POST['manifest_url'] ?? ''));
+        } catch (Throwable $e) {
+            flash('error', $e->getMessage());
+            redirect($back);
+        }
+        $baseSlug = slugify($slugInput !== '' ? $slugInput : $name, 'project');
+        $slug = $baseSlug;
+        for ($i = 2; $i < 100; $i++) {
+            if (Database::value('SELECT id FROM projects WHERE slug = ?', [$slug]) === null) {
+                break;
+            }
+            $slug = $baseSlug . '-' . $i;
+        }
+        $repoFull = 'external/' . $slug;
+        for ($i = 2; $i < 100; $i++) {
+            if (Database::value('SELECT id FROM projects WHERE repo_full = ? COLLATE NOCASE', [$repoFull]) === null) {
+                break;
+            }
+            $repoFull = 'external/' . $slug . '-' . $i;
+        }
+        $now = date('Y-m-d H:i:s');
+        $projectId = Database::insert('projects', [
+            'slug' => $slug,
+            'repo_owner' => 'external',
+            'repo_name' => $slug,
+            'repo_full' => $repoFull,
+            'name' => $name,
+            'description' => $description,
+            'homepage' => $homepage,
+            'enabled' => 1,
+            'include_prerelease' => !empty($_POST['include_prerelease']) ? 1 : 0,
+            'mirror_source' => 0,
+            'source_type' => 'external',
+            'source_id' => 0,
+            'upstream_slug' => '',
+            'manifest_url' => $manifestUrl,
+            'last_sync_status' => 'pending',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        app_log('external project created', ['id' => $projectId, 'slug' => $slug]);
+        flash('success', '外部项目已创建：' . $name . '。可手动上传安装包，或配置在线检测清单后点击“检测更新”。');
+        redirect(route_url('/admin/projects/' . $projectId));
     }
 
     public function updateStationSource(): void
@@ -755,6 +841,7 @@ final class AdminController
             'activeNav' => 'system',
             'admin' => Auth::admin(),
             'check' => SystemUpdater::check(false),
+            'uploadLimit' => upload_ini_limit_bytes(256 * 1024 * 1024),
         ], 'layouts/admin');
     }
 
@@ -786,6 +873,46 @@ final class AdminController
         } catch (Throwable $e) {
             app_log('system update failed', ['error' => $e->getMessage()]);
             flash('error', '在线更新失败：' . $e->getMessage());
+        }
+        redirect($back);
+    }
+
+    public function uploadSystemUpdate(): void
+    {
+        $this->requireAdmin();
+        $back = route_url('/admin/system');
+        $contentLength = (int) ($_SERVER['CONTENT_LENGTH'] ?? 0);
+        $postMax = ini_bytes((string) ini_get('post_max_size'));
+        if ($_POST === [] && $_FILES === [] && $contentLength > 0 && $postMax > 0 && $contentLength > $postMax) {
+            flash('error', '上传内容超过服务器 post_max_size 限制（当前 ' . format_bytes($postMax) . '）。');
+            redirect($back);
+        }
+        $this->requireCsrf($back);
+        if (!filter_var((string) ini_get('file_uploads'), FILTER_VALIDATE_BOOLEAN)) {
+            flash('error', '服务器已禁用文件上传（file_uploads = Off），无法接收更新包。');
+            redirect($back);
+        }
+        $file = $_FILES['package'] ?? null;
+        if (!is_array($file) || !isset($file['error'], $file['tmp_name'], $file['name'])) {
+            flash('error', '请选择要上传的 ZIP 更新包。');
+            redirect($back);
+        }
+        $error = (int) $file['error'];
+        if ($error !== UPLOAD_ERR_OK) {
+            flash('error', $this->uploadErrorMessage($error));
+            redirect($back);
+        }
+        if (!is_uploaded_file((string) $file['tmp_name'])) {
+            flash('error', '上传文件无效，请重新选择后上传。');
+            redirect($back);
+        }
+        @set_time_limit(0);
+        try {
+            $result = SystemUpdater::applyUploaded((string) $file['tmp_name'], (string) $file['name']);
+            flash('success', '系统已更新：v' . $result['from'] . ' → v' . $result['to'] . '。备份保存于 ' . $result['backup'] . '，上传包 SHA-256：' . $result['sha256'] . '，请刷新页面确认新版本运行正常。');
+        } catch (Throwable $e) {
+            app_log('manual system update failed', ['error' => $e->getMessage()]);
+            flash('error', '手动更新失败：' . $e->getMessage());
         }
         redirect($back);
     }
@@ -911,6 +1038,20 @@ final class AdminController
         $_SESSION['admin_id'] = (int) $admin['id'];
         flash('success', '管理员密码已更新。');
         redirect($back . '#password');
+    }
+
+    private function uploadErrorMessage(int $error): string
+    {
+        $messages = [
+            UPLOAD_ERR_INI_SIZE => '上传文件超过 PHP upload_max_filesize 限制（当前 ' . (string) ini_get('upload_max_filesize') . '）。',
+            UPLOAD_ERR_FORM_SIZE => '上传文件超过表单允许的大小。',
+            UPLOAD_ERR_PARTIAL => '文件只上传了一部分，请重新上传。',
+            UPLOAD_ERR_NO_FILE => '请选择要上传的 ZIP 压缩包。',
+            UPLOAD_ERR_NO_TMP_DIR => '服务器缺少临时目录，无法接收上传。',
+            UPLOAD_ERR_CANT_WRITE => '服务器无法写入临时文件，无法接收上传。',
+            UPLOAD_ERR_EXTENSION => '上传被 PHP 扩展中断。',
+        ];
+        return $messages[$error] ?? ('上传失败（错误码 ' . $error . '）。');
     }
 
     private function requireAdmin(): void

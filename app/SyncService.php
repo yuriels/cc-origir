@@ -269,6 +269,287 @@ final class SyncService
     }
 
     /**
+     * 校验并规范化外部项目的在线检测清单地址；空字符串表示不启用在线检测。
+     */
+    public static function normalizeManifestUrl(string $url): string
+    {
+        $url = trim($url);
+        if ($url === '') {
+            return '';
+        }
+        if (strlen($url) > 500 || preg_match('/[\x00-\x20\x7f]/', $url) || !filter_var($url, FILTER_VALIDATE_URL)) {
+            throw new RuntimeException('在线检测清单地址格式无效，需为 http:// 或 https:// 开头的完整地址。');
+        }
+        $parts = parse_url($url);
+        $scheme = is_array($parts) ? strtolower((string) ($parts['scheme'] ?? '')) : '';
+        if (!is_array($parts) || empty($parts['host']) || !in_array($scheme, ['http', 'https'], true)) {
+            throw new RuntimeException('在线检测清单地址需以 http:// 或 https:// 开头。');
+        }
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            throw new RuntimeException('在线检测清单地址不能包含账号信息。');
+        }
+        return $url;
+    }
+
+    /**
+     * 外部项目：读取在线检测清单（JSON），发现版本与安装包后下载到本地镜像并核对大小与 SHA-256。
+     *
+     * 清单格式：单个版本对象，或 {"releases": [版本对象, ...]}；也支持顶层直接为版本对象数组。
+     * 版本对象字段：version 或 tag（至少一个）、name、notes/body、published_at、prerelease，
+     * assets: [{name, url, sha256, size?, category?, content_type?}]。
+     *
+     * @param array<string, mixed> $project
+     * @param array<string, mixed> $summary
+     * @return array<string, mixed>
+     */
+    private static function syncExternalProject(array $project, array $summary, float $started): array
+    {
+        $projectId = (int) $project['id'];
+        $now = static fn (): string => date('Y-m-d H:i:s');
+        $manifestUrl = trim((string) ($project['manifest_url'] ?? ''));
+        if ($manifestUrl === '') {
+            $message = '未配置在线检测清单，仅使用手动上传的安装包';
+            Database::run(
+                'UPDATE projects SET last_synced_at = ?, last_sync_status = ?, last_sync_error = NULL WHERE id = ?',
+                [$now(), 'ok', $projectId]
+            );
+            self::log($projectId, 'skipped', $message, 0, 0, 0, $started);
+            $summary['status'] = 'ok';
+            $summary['message'] = $message;
+            return $summary;
+        }
+        try {
+            try {
+                $manifest = StationClient::getJson($manifestUrl, 4 * 1024 * 1024);
+            } catch (Throwable $e) {
+                throw new RuntimeException('读取在线检测清单失败：' . $e->getMessage());
+            }
+            if (array_key_exists('releases', $manifest)) {
+                if (!is_array($manifest['releases'])) {
+                    throw new RuntimeException('在线检测清单中的 releases 字段应为数组。');
+                }
+                $rawReleases = $manifest['releases'];
+            } elseif (array_is_list($manifest)) {
+                $rawReleases = $manifest;
+            } else {
+                $rawReleases = [$manifest];
+            }
+            $limit = max(1, min(30, (int) setting('sync_release_limit', 10)));
+            $maxBytes = max(1, min(2048, (int) setting('max_asset_mb', 256))) * 1024 * 1024;
+            $includePre = !empty($project['include_prerelease']);
+            $slug = (string) $project['slug'];
+            $releases = [];
+            foreach ($rawReleases as $release) {
+                if (!is_array($release)) {
+                    continue;
+                }
+                if (!$includePre && !empty($release['prerelease'])) {
+                    continue;
+                }
+                $releases[] = $release;
+            }
+            $releases = array_slice($releases, 0, $limit);
+
+            $errors = [];
+            $releaseCount = 0;
+            $assetCount = 0;
+            $downloadedBytes = 0;
+            $categoryCache = [];
+            foreach ($releases as $release) {
+                $tag = trim((string) ($release['tag'] ?? ''));
+                if ($tag === '') {
+                    $version = trim((string) ($release['version'] ?? ''));
+                    if ($version !== '') {
+                        $tag = 'v' . ltrim($version, 'vV');
+                    }
+                }
+                if (!preg_match('~^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$~', $tag)) {
+                    $errors[] = '清单包含无效的版本标识' . ($tag !== '' ? '：' . $tag : '（缺少 version 或 tag）');
+                    continue;
+                }
+                $name = trim((string) ($release['name'] ?? ''));
+                if ($name === '') {
+                    $name = $tag;
+                }
+                $body = (string) ($release['notes'] ?? $release['body'] ?? '');
+                $publishedAt = trim((string) ($release['published_at'] ?? ''));
+                if ($publishedAt === '') {
+                    $publishedAt = $now();
+                }
+                $publishedAt = mb_substr($publishedAt, 0, 64, 'UTF-8');
+                $releaseId = self::upsertRelease($projectId, [
+                    'name' => mb_substr($name, 0, 120, 'UTF-8'),
+                    'body' => mb_substr($body, 0, 20000, 'UTF-8'),
+                    'html_url' => '',
+                    'prerelease' => !empty($release['prerelease']),
+                    'draft' => false,
+                    'published_at' => $publishedAt,
+                    'zipball_url' => '',
+                ], $tag, $now());
+                $releaseCount++;
+                $tagDir = safe_segment($tag, 'release');
+                $usedNames = [];
+                $upstreamAssets = $release['assets'] ?? [];
+                if (!is_array($upstreamAssets)) {
+                    $errors[] = $tag . '：assets 字段应为数组';
+                    $upstreamAssets = [];
+                }
+                foreach ($upstreamAssets as $asset) {
+                    if (!is_array($asset)) {
+                        continue;
+                    }
+                    $origName = (string) ($asset['name'] ?? $asset['filename'] ?? 'asset.bin');
+                    $existing = null;
+                    try {
+                        $filename = safe_filename($origName, 'asset.bin');
+                        $filename = self::dedupeName($filename, $usedNames);
+                        $usedNames[$filename] = true;
+                        $url = trim((string) ($asset['url'] ?? $asset['download_url'] ?? ''));
+                        if ($url === '') {
+                            throw new RuntimeException('缺少下载地址');
+                        }
+                        $upSha = strtolower(trim((string) ($asset['sha256'] ?? '')));
+                        $upSha = (string) preg_replace('~^sha256:~i', '', $upSha);
+                        if (!preg_match('/^[0-9a-f]{64}$/', $upSha)) {
+                            throw new RuntimeException('清单未提供有效的 SHA-256');
+                        }
+                        $upSize = (int) ($asset['size'] ?? 0);
+                        $categoryId = null;
+                        $catRaw = $asset['category'] ?? null;
+                        $catName = '';
+                        if (is_string($catRaw)) {
+                            $catName = trim($catRaw);
+                        } elseif (is_array($catRaw)) {
+                            $catName = trim((string) ($catRaw['name'] ?? $catRaw['slug'] ?? ''));
+                        }
+                        if ($catName !== '') {
+                            $catName = mb_substr($catName, 0, 40, 'UTF-8');
+                            if (!array_key_exists($catName, $categoryCache)) {
+                                $cat = Database::fetch('SELECT id FROM categories WHERE project_id = ? AND name = ?', [$projectId, $catName]);
+                                if ($cat === null) {
+                                    try {
+                                        $cat = self::addCategory($projectId, $catName);
+                                    } catch (Throwable $e) {
+                                        $cat = Database::fetch('SELECT id FROM categories WHERE project_id = ? AND name = ?', [$projectId, $catName]);
+                                    }
+                                }
+                                $categoryCache[$catName] = $cat !== null ? (int) $cat['id'] : null;
+                            }
+                            $categoryId = $categoryCache[$catName];
+                        }
+                        $localPath = 'mirrors/' . $slug . '/' . $tagDir . '/' . $filename;
+                        $fullPath = STORAGE_PATH . '/' . $localPath;
+                        $existing = Database::fetch('SELECT * FROM assets WHERE release_id = ? AND filename = ?', [$releaseId, $filename]);
+                        $sha = '';
+                        $size = 0;
+                        $contentType = trim((string) ($asset['content_type'] ?? 'application/octet-stream'));
+                        if ($contentType === '') {
+                            $contentType = 'application/octet-stream';
+                        }
+                        $download = true;
+                        if ($existing !== null && (int) $existing['verified'] === 1
+                            && (string) $existing['github_url'] === $url
+                            && (string) $existing['local_path'] === $localPath
+                            && is_file($fullPath)
+                        ) {
+                            $fileSize = (int) filesize($fullPath);
+                            $sizeOk = $upSize <= 0 || $fileSize === $upSize;
+                            if ($sizeOk && hash_equals($upSha, (string) $existing['sha256'])) {
+                                $download = false;
+                                $sha = (string) $existing['sha256'];
+                                $size = $fileSize;
+                            }
+                        }
+                        if ($download) {
+                            Filesystem::ensureDir(dirname($fullPath));
+                            $tmp = STORAGE_PATH . '/tmp/asset-' . bin2hex(random_bytes(6)) . '.part';
+                            try {
+                                $dl = StationClient::download($url, $tmp, $maxBytes);
+                                if ($upSize > 0 && $dl['size'] !== $upSize) {
+                                    throw new RuntimeException('文件大小与清单记录不一致（' . $dl['size'] . ' ≠ ' . $upSize . '）');
+                                }
+                                if (!hash_equals($upSha, $dl['sha256'])) {
+                                    throw new RuntimeException('SHA-256 与清单记录不一致');
+                                }
+                                if (!@rename($tmp, $fullPath)) {
+                                    if (!@copy($tmp, $fullPath)) {
+                                        throw new RuntimeException('无法保存镜像文件');
+                                    }
+                                    @unlink($tmp);
+                                }
+                                $sha = $dl['sha256'];
+                                $size = $dl['size'];
+                                $downloadedBytes += $size;
+                                if ($contentType === 'application/octet-stream' && $dl['content_type'] !== '') {
+                                    $contentType = $dl['content_type'];
+                                }
+                            } finally {
+                                if (is_file($tmp)) {
+                                    @unlink($tmp);
+                                }
+                            }
+                        }
+                        $assetData = [
+                            'filename' => $filename,
+                            'content_type' => $contentType,
+                            'size' => $size,
+                            'sha256' => $sha,
+                            'github_url' => $url,
+                            'local_path' => $localPath,
+                            'is_source' => 0,
+                            'verified' => 1,
+                            'verified_at' => $now(),
+                            'synced_at' => $now(),
+                        ];
+                        if ($categoryId !== null) {
+                            $assetData['category_id'] = $categoryId;
+                        }
+                        self::upsertAsset($releaseId, $assetData);
+                        $assetCount++;
+                    } catch (Throwable $e) {
+                        if (is_array($existing)) {
+                            Database::run('UPDATE assets SET verified = 0, verified_at = ? WHERE id = ?', [$now(), $existing['id']]);
+                        }
+                        $errors[] = $origName . '：' . $e->getMessage();
+                        app_log('external asset sync failed', ['project' => $slug, 'tag' => $tag, 'asset' => $origName, 'error' => $e->getMessage()]);
+                    }
+                }
+            }
+
+            $status = $errors === [] ? 'ok' : 'partial';
+            if ($errors !== []) {
+                $message = '部分安装包未能镜像：' . implode('；', array_slice($errors, 0, 3));
+            } elseif ($releaseCount === 0) {
+                $message = '在线检测清单中没有可用的版本';
+            } else {
+                $message = '在线检测完成：' . $releaseCount . ' 个版本，' . $assetCount . ' 个文件';
+            }
+            Database::run(
+                'UPDATE projects SET last_synced_at = ?, last_sync_status = ?, last_sync_error = ? WHERE id = ?',
+                [$now(), $status, $errors === [] ? null : $message, $projectId]
+            );
+            self::log($projectId, $status, $message, $releaseCount, $assetCount, $downloadedBytes, $started);
+            self::pruneLogs();
+            $summary['status'] = $status;
+            $summary['message'] = $message;
+            $summary['releases'] = $releaseCount;
+            $summary['assets'] = $assetCount;
+            $summary['bytes'] = $downloadedBytes;
+            return $summary;
+        } catch (Throwable $e) {
+            app_log('external project sync failed', ['project' => $project['slug'], 'error' => $e->getMessage()]);
+            Database::run(
+                'UPDATE projects SET last_synced_at = ?, last_sync_status = ?, last_sync_error = ? WHERE id = ?',
+                [$now(), 'error', $e->getMessage(), $projectId]
+            );
+            self::log($projectId, 'error', $e->getMessage(), 0, 0, 0, $started);
+            $summary['status'] = 'error';
+            $summary['message'] = $e->getMessage();
+            return $summary;
+        }
+    }
+
+    /**
      * @param array<int, mixed> $upstreamCategories
      * @return array<string, int>
      */
@@ -739,8 +1020,12 @@ final class SyncService
             'assets' => 0,
             'bytes' => 0,
         ];
-        if (($project['source_type'] ?? 'github') === 'station') {
+        $sourceType = (string) ($project['source_type'] ?? 'github');
+        if ($sourceType === 'station') {
             return self::syncStationProject($project, $summary, $started);
+        }
+        if ($sourceType === 'external') {
+            return self::syncExternalProject($project, $summary, $started);
         }
 
         try {

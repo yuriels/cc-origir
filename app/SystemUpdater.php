@@ -12,6 +12,7 @@ use Throwable;
 final class SystemUpdater
 {
     private const CACHE_TTL = 600;
+    private const MAX_PACKAGE_BYTES = 256 * 1024 * 1024;
 
     /**
      * @return array<string, mixed>
@@ -89,7 +90,7 @@ final class SystemUpdater
     /**
      * 下载、校验并应用新版本，保留 config/ 与 storage/；失败时回滚。
      *
-     * @return array{from:string, to:string, backup:string, backup_path:string}
+     * @return array{from:string, to:string, backup:string, backup_path:string, sha256:string, mode:string}
      */
     public static function apply(): array
     {
@@ -105,22 +106,72 @@ final class SystemUpdater
         if (!is_array($asset) || (string) ($asset['download_url'] ?? '') === '') {
             throw new RuntimeException('该版本发布中没有可下载的 ZIP 更新包。');
         }
-        if (!class_exists(\ZipArchive::class)) {
-            throw new RuntimeException('服务器缺少 zip 扩展，无法解压更新包。');
-        }
-        $token = bin2hex(random_bytes(5));
-        $tmpZip = STORAGE_PATH . '/tmp/system-update-' . $token . '.zip';
-        $workDir = STORAGE_PATH . '/tmp/system-update-' . $token;
-        $backupPath = '';
+        self::assertZipAvailable();
+        $tmpZip = STORAGE_PATH . '/tmp/system-update-' . bin2hex(random_bytes(5)) . '.zip';
         try {
-            $maxBytes = 256 * 1024 * 1024;
-            $dl = GitHubClient::download((string) $asset['download_url'], $tmpZip, $maxBytes);
+            $dl = GitHubClient::download((string) $asset['download_url'], $tmpZip, self::MAX_PACKAGE_BYTES);
             if ((int) ($asset['size'] ?? 0) > 0 && $dl['size'] !== (int) $asset['size']) {
                 throw new RuntimeException('更新包大小与发布记录不一致。');
             }
             if (!empty($asset['digest']) && !hash_equals((string) $asset['digest'], $dl['sha256'])) {
                 throw new RuntimeException('更新包 SHA-256 与发布记录不一致。');
             }
+            return self::applyPackage($tmpZip, 'online');
+        } finally {
+            if (is_file($tmpZip)) {
+                @unlink($tmpZip);
+            }
+        }
+    }
+
+    /**
+     * 应用管理员手动上传的 ZIP 更新包；结构检查、备份、替换与回滚流程与在线更新一致。
+     *
+     * @return array{from:string, to:string, backup:string, backup_path:string, sha256:string, mode:string}
+     */
+    public static function applyUploaded(string $uploadedPath, string $originalName = ''): array
+    {
+        self::assertZipAvailable();
+        if (!is_file($uploadedPath) || !is_readable($uploadedPath)) {
+            throw new RuntimeException('未收到上传文件或临时文件不可读。');
+        }
+        $size = (int) filesize($uploadedPath);
+        if ($size <= 0) {
+            throw new RuntimeException('上传的更新包为空。');
+        }
+        if ($size > self::MAX_PACKAGE_BYTES) {
+            throw new RuntimeException('更新包超过大小上限（' . format_bytes(self::MAX_PACKAGE_BYTES) . '）。');
+        }
+        $head = (string) @file_get_contents($uploadedPath, false, null, 0, 4);
+        if (!in_array($head, ["PK\x03\x04", "PK\x05\x06", "PK\x07\x08"], true)) {
+            throw new RuntimeException('上传的文件不是有效的 ZIP 压缩包。');
+        }
+        $originalName = trim($originalName) !== '' ? $originalName : 'system-update.zip';
+        if (!preg_match('~\.zip$~i', $originalName)) {
+            throw new RuntimeException('仅支持上传 .zip 更新包。');
+        }
+        Filesystem::ensureDir(STORAGE_PATH . '/tmp');
+        $tmpZip = STORAGE_PATH . '/tmp/system-upload-' . bin2hex(random_bytes(5)) . '.zip';
+        if (!@copy($uploadedPath, $tmpZip)) {
+            throw new RuntimeException('无法保存上传的更新包，请检查 storage/ 目录权限与磁盘空间。');
+        }
+        try {
+            return self::applyPackage($tmpZip, 'upload');
+        } finally {
+            if (is_file($tmpZip)) {
+                @unlink($tmpZip);
+            }
+        }
+    }
+
+    /**
+     * @return array{from:string, to:string, backup:string, backup_path:string, sha256:string, mode:string}
+     */
+    private static function applyPackage(string $tmpZip, string $mode): array
+    {
+        $workDir = STORAGE_PATH . '/tmp/system-update-' . bin2hex(random_bytes(5));
+        $backupPath = '';
+        try {
             Filesystem::ensureDir($workDir);
             $zip = new \ZipArchive();
             if ($zip->open($tmpZip, \ZipArchive::CHECKCONS) !== true) {
@@ -200,19 +251,34 @@ final class SystemUpdater
                 throw new RuntimeException('写入更新文件失败，已尝试回滚：' . $e->getMessage());
             }
             Settings::set('system_update_cache', '');
+            $sha = hash_file('sha256', $tmpZip);
+            $sha = is_string($sha) ? $sha : '';
+            app_log('system update applied', [
+                'mode' => $mode,
+                'from' => CC_VERSION,
+                'to' => $pkgVersion,
+                'backup' => 'storage/backups/' . $backupName,
+                'sha256' => $sha,
+            ]);
             return [
                 'from' => CC_VERSION,
                 'to' => $pkgVersion,
                 'backup' => 'storage/backups/' . $backupName,
                 'backup_path' => $backupPath,
+                'sha256' => $sha,
+                'mode' => $mode,
             ];
         } finally {
-            if (is_file($tmpZip)) {
-                @unlink($tmpZip);
-            }
             if (is_dir($workDir)) {
                 Filesystem::deleteTree($workDir);
             }
+        }
+    }
+
+    private static function assertZipAvailable(): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            throw new RuntimeException('服务器缺少 zip 扩展，无法解压更新包。');
         }
     }
 

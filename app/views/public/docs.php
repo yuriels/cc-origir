@@ -66,7 +66,7 @@ $latestUrl = $baseUrl . '/api/v1/projects/' . rawurlencode($slug) . '/latest';
                         </tbody>
                     </table>
                 </div>
-                <p class="form-note">更新站接口可在后台“本站更新源”中开启或关闭；关闭后返回 404。启用访问令牌后，请求需携带 <code>Authorization: Bearer &lt;令牌&gt;</code>，缺失或错误返回 401。令牌只保护上述两个更新站 JSON 接口，不保护安装包下载链接与更新站页面。</p>
+                <p class="form-note">更新站接口可在后台“本站更新源”中开启或关闭；关闭后返回 404。启用访问令牌后，请求需携带 <code>Authorization: Bearer &lt;令牌&gt;</code>，缺失或错误返回 401。令牌只保护上述两个更新站 JSON 接口，不保护安装包下载链接与更新站页面。外部项目（手动上传或 JSON 在线检测清单）与其他项目使用相同的检测与下载接口。</p>
                 <h3>响应包裹格式</h3>
                 <p>除 GitHub 兼容端点外，所有接口返回统一结构：成功为 <code>{"ok": true, "data": …}</code>，失败为 <code>{"ok": false, "error": "说明"}</code> 并带对应 HTTP 状态码。</p>
                 <div class="code-card">

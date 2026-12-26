@@ -7,7 +7,7 @@ use PDO;
 
 final class Schema
 {
-    public const VERSION = 3;
+    public const VERSION = 4;
 
     public static function migrate(PDO $pdo): void
     {
@@ -37,6 +37,7 @@ final class Schema
                 source_type TEXT NOT NULL DEFAULT 'github',
                 source_id INTEGER NOT NULL DEFAULT 0,
                 upstream_slug TEXT NOT NULL DEFAULT '',
+                manifest_url TEXT NOT NULL DEFAULT '',
                 etag TEXT,
                 last_synced_at TEXT,
                 last_sync_status TEXT NOT NULL DEFAULT 'pending',
@@ -124,6 +125,7 @@ final class Schema
         self::ensureColumn($pdo, 'projects', 'source_type', "TEXT NOT NULL DEFAULT 'github'");
         self::ensureColumn($pdo, 'projects', 'source_id', 'INTEGER NOT NULL DEFAULT 0');
         self::ensureColumn($pdo, 'projects', 'upstream_slug', "TEXT NOT NULL DEFAULT ''");
+        self::ensureColumn($pdo, 'projects', 'manifest_url', "TEXT NOT NULL DEFAULT ''");
         self::ensureColumn($pdo, 'assets', 'category_id', 'INTEGER REFERENCES categories(id) ON DELETE SET NULL');
         self::ensureColumn($pdo, 'update_sources', 'api_token', "TEXT NOT NULL DEFAULT ''");
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_assets_category ON assets (category_id)');

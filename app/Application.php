@@ -189,6 +189,10 @@ final class Application
             (new AdminController())->updateStationSource();
             return;
         }
+        if ($path === '/admin/station/projects/create' && $method === 'POST') {
+            (new AdminController())->createExternalProject();
+            return;
+        }
         if ($path === '/admin/sources' && $method === 'GET') {
             (new AdminController())->sources();
             return;
@@ -227,6 +231,10 @@ final class Application
         }
         if ($path === '/admin/system/update' && $method === 'POST') {
             (new AdminController())->applySystemUpdate();
+            return;
+        }
+        if ($path === '/admin/system/upload' && $method === 'POST') {
+            (new AdminController())->uploadSystemUpdate();
             return;
         }
         if (preg_match('~^/admin/projects/(\d+)/categories/create$~', $path, $m) && $method === 'POST') {

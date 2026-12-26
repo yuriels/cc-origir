@@ -11,6 +11,8 @@ $id = (int) $project['id'];
 $uploadTag = $uploadTag ?? '';
 $categories = $categories ?? [];
 $isStation = ($project['source_type'] ?? 'github') === 'station';
+$isExternal = ($project['source_type'] ?? 'github') === 'external';
+$manifestUrlValue = trim((string) ($project['manifest_url'] ?? ''));
 $slug = (string) $project['slug'];
 $apiReleases = api_url('/api/v1/projects/' . rawurlencode($slug) . '/releases');
 $githubLatest = api_url('/repos/' . $project['repo_owner'] . '/' . $project['repo_name'] . '/releases/latest');
@@ -39,6 +41,8 @@ $statusMap = [
         <div class="admin-project-repo">
             <?php if ($isStation): ?>
                 <?= icon('link') ?>更新源 #<?= e((string) $project['source_id']) ?> · <?= e((string) ($project['upstream_slug'] ?? '')) ?>
+            <?php elseif ($isExternal): ?>
+                <?= icon('server') ?>外部项目 · <?= $manifestUrlValue !== '' ? '在线检测 + 手动上传' : '手动上传' ?>
             <?php else: ?>
                 <?= icon('github') ?><?= e($project['repo_full']) ?>
             <?php endif; ?>
@@ -52,7 +56,7 @@ $statusMap = [
     <div class="admin-project-head-actions">
         <form method="post" action="<?= e(route_url('/admin/projects/' . $id . '/sync')) ?>" data-loading-form>
             <?= \Origir\CC\Csrf::field() ?>
-            <button type="submit" class="btn btn-primary btn-sm"><?= icon('refresh') ?><span data-loading-label="同步中…">立即同步</span></button>
+            <button type="submit" class="btn btn-primary btn-sm"><?= icon('refresh') ?><span data-loading-label="<?= $isExternal ? '检测中…' : '同步中…' ?>"><?= $isExternal ? '检测更新' : '立即同步' ?></span></button>
         </form>
         <form method="post" action="<?= e(route_url('/admin/projects/' . $id . '/verify')) ?>" data-loading-form>
             <?= \Origir\CC\Csrf::field() ?>
@@ -68,15 +72,15 @@ $statusMap = [
             <div>
                 <span class="eyebrow">SETTINGS</span>
                 <h2>项目设置</h2>
-                <p>仓库与 Slug 创建后不可修改；如需更换仓库，请删除后重新添加。</p>
+                <p><?= $isExternal ? '外部项目不绑定 GitHub：可手动上传安装包，或填写在线检测清单地址自动发现新版本。项目标识创建后不可修改。' : '仓库与 Slug 创建后不可修改；如需更换仓库，请删除后重新添加。' ?></p>
             </div>
         </div>
         <form method="post" action="<?= e(route_url('/admin/projects/' . $id . '/update')) ?>" class="form-stack">
             <?= \Origir\CC\Csrf::field() ?>
             <div class="field-row">
                 <label class="field">
-                    <span class="field-label">仓库 <em>只读</em></span>
-                    <span class="input-wrap"><input type="text" value="<?= e($project['repo_full']) ?>" disabled></span>
+                    <span class="field-label"><?= $isExternal ? '项目类型' : '仓库' ?> <em>只读</em></span>
+                    <span class="input-wrap"><input type="text" value="<?= e($isExternal ? '外部项目（手动上传 / 在线检测）' : $project['repo_full']) ?>" disabled></span>
                 </label>
                 <label class="field">
                     <span class="field-label">URL Slug <em>只读</em></span>
@@ -95,6 +99,30 @@ $statusMap = [
                 <span class="field-label">项目主页 <em>选填</em></span>
                 <span class="input-wrap"><input type="url" name="homepage" value="<?= e($project['homepage']) ?>" placeholder="https://example.com" spellcheck="false"></span>
             </label>
+            <?php if ($isExternal): ?>
+                <label class="field">
+                    <span class="field-label">在线检测清单地址 <em>选填；填写公开 JSON 清单地址后，“检测更新”会读取清单并下载新版本安装包</em></span>
+                    <span class="input-wrap"><?= icon('link') ?><input type="url" name="manifest_url" value="<?= e($manifestUrlValue) ?>" maxlength="500" placeholder="https://example.com/demo-manifest.json" spellcheck="false"></span>
+                </label>
+                <details class="form-note-box">
+                    <summary><strong>在线检测清单格式（JSON）</strong></summary>
+                    <p>清单可返回单个版本对象，或用 <code>releases</code> 数组返回多个版本。每个安装包必须提供 <code>sha256</code>；<code>category</code> 会按名称自动归类到项目分类。示例：</p>
+                    <pre class="code-block"><code>{
+  "version": "1.2.0",
+  "tag": "v1.2.0",
+  "notes": "更新说明（选填）",
+  "assets": [
+    {
+      "name": "DemoApp-1.2.0.zip",
+      "url": "https://example.com/downloads/DemoApp-1.2.0.zip",
+      "sha256": "64 位十六进制 SHA-256",
+      "size": 123456,
+      "category": "Windows"
+    }
+  ]
+}</code></pre>
+                </details>
+            <?php endif; ?>
             <div class="check-group">
                 <label class="check-row">
                     <input type="checkbox" name="enabled" value="1"<?= !empty($project['enabled']) ? ' checked' : '' ?>>
@@ -104,10 +132,12 @@ $statusMap = [
                     <input type="checkbox" name="include_prerelease" value="1"<?= !empty($project['include_prerelease']) ? ' checked' : '' ?>>
                     <span><strong>包含预发布版本</strong><em>同步 prerelease 版本，并允许 latest 返回预发布版本</em></span>
                 </label>
-                <label class="check-row">
-                    <input type="checkbox" name="mirror_source" value="1"<?= !empty($project['mirror_source']) ? ' checked' : '' ?>>
-                    <span><strong>镜像源码包</strong><em>Release 没有附件时，回退镜像 GitHub 自动生成的源码 zip</em></span>
-                </label>
+                <?php if (!$isExternal && !$isStation): ?>
+                    <label class="check-row">
+                        <input type="checkbox" name="mirror_source" value="1"<?= !empty($project['mirror_source']) ? ' checked' : '' ?>>
+                        <span><strong>镜像源码包</strong><em>Release 没有附件时，回退镜像 GitHub 自动生成的源码 zip</em></span>
+                    </label>
+                <?php endif; ?>
             </div>
             <div class="form-actions-between">
                 <button type="submit" class="btn btn-primary"><?= icon('check') ?>保存设置</button>
@@ -265,7 +295,7 @@ $statusMap = [
         </label>
         <div class="form-actions-between">
             <button type="submit" class="btn btn-primary"><?= icon('upload') ?><span data-loading-label="上传并校验中…">上传并校验</span></button>
-            <span class="form-note">同名文件会替换旧文件；下次从 GitHub 同步时，同名资产可能被上游文件覆盖。大小上限同时受 PHP upload_max_filesize / post_max_size 限制。</span>
+            <span class="form-note">同名文件会替换旧文件；<?php if ($isExternal): ?>下次在线检测命中同名文件时，会以清单中的文件为准。<?php elseif ($isStation): ?>下次从更新源同步时，同名资产可能被上游文件覆盖。<?php else: ?>下次从 GitHub 同步时，同名资产可能被上游文件覆盖。<?php endif; ?>大小上限同时受 PHP upload_max_filesize / post_max_size 限制。</span>
         </div>
     </form>
 </section>
@@ -274,8 +304,8 @@ $statusMap = [
     <div class="panel-head">
         <div>
             <span class="eyebrow">RELEASES</span>
-            <h2>已同步版本</h2>
-            <p>共 <?= count($releases) ?> 个版本。同步核对未通过的文件不会对外提供下载。</p>
+            <h2><?= $isExternal ? '版本与安装包' : '已同步版本' ?></h2>
+            <p>共 <?= count($releases) ?> 个版本。同步或上传核对未通过的文件不会对外提供下载。</p>
         </div>
         <a class="text-link" href="<?= e(route_url('/admin/logs')) ?>">查看同步日志<?= icon('arrow-right') ?></a>
     </div>
@@ -283,7 +313,7 @@ $statusMap = [
         <div class="empty-state empty-state-compact">
             <span class="empty-icon"><?= icon('clock') ?></span>
             <h3>还没有版本</h3>
-            <p>点击上方“立即同步”从 GitHub 拉取 Releases 与附件。首次同步会下载全部文件，耗时取决于文件大小与网络。</p>
+            <p><?php if ($isExternal): ?>在上方手动上传安装包，或配置在线检测清单地址后点击“检测更新”。<?php elseif ($isStation): ?>点击上方“立即同步”从更新源拉取版本与安装包。<?php else: ?>点击上方“立即同步”从 GitHub 拉取 Releases 与附件。首次同步会下载全部文件，耗时取决于文件大小与网络。<?php endif; ?></p>
         </div>
     <?php else: ?>
         <div class="admin-release-list">

@@ -421,9 +421,9 @@ function ini_bytes(string $value): int
 /**
  * 后台上传更新包的实际大小上限：取站点设置与 PHP 上传限制中的最小值。
  */
-function upload_limit_bytes(): int
+function upload_ini_limit_bytes(int $cap): int
 {
-    $limit = max(1, min(2048, (int) setting('max_asset_mb', 256))) * 1024 * 1024;
+    $limit = $cap;
     foreach (['upload_max_filesize', 'post_max_size'] as $key) {
         $ini = ini_bytes((string) ini_get($key));
         if ($ini > 0 && $ini < $limit) {
@@ -431,4 +431,9 @@ function upload_limit_bytes(): int
         }
     }
     return $limit;
+}
+
+function upload_limit_bytes(): int
+{
+    return upload_ini_limit_bytes(max(1, min(2048, (int) setting('max_asset_mb', 256))) * 1024 * 1024);
 }
